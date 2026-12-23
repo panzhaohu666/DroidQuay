@@ -1,0 +1,41 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - name: Install Python test dependency
+        run: python -m pip install -c requirements-build.txt xlrd
+
+      - name: Run Python tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Run UI tests
+        run: node tests/ui.test.js
+
+      - name: Check JavaScript syntax
+        run: node --check ui/app.js
