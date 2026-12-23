@@ -101,6 +101,7 @@ class Installation:
         self.files = {}
         self.check_only = False
         self.on_version = None
+        self.on_submit = None
         self.details = {}
 
     def stage(self, ip, label, message, **data):
@@ -305,6 +306,8 @@ class Installation:
             self.check()
             if path in self.files and self.files[path] != _file_identity(path):
                 raise _Failure("排队期间 APK 文件已改变，请重新选择。" + os.path.basename(path))
+            if self.on_submit is not None:
+                self.on_submit(ip, name)
             rc, text = self.command(["-s", ip + ":5555", "install", "-r", path], 600)
             self.check()
             _auth(text)

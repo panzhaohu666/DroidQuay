@@ -3,13 +3,14 @@
 import base64
 import copy
 import os
+import re
 import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 
-from . import jobs, extras
+from . import archives, jobs, extras
 from .batch_log import _report_row
 from .media import Sessions
 from .operations import _ops_targets
@@ -101,6 +102,47 @@ class Console:
         with self.lock:
             return self._handle(req)
 
+    def _log_preview(self, req):
+        # Resolve an actual completed capture. The UI never supplies a file path.
+        job = next((j for j in self.db.history if j["id"] == req["jobId"]), None)
+        ip = req["ip"]
+        row = job and job["action"] == "logs" and job["rows"].get(ip)
+        if "path" in req or not row or row["state"] != "ok":
+            raise ValueError("未找到这台设备的已完成日志。")
+        path = Path(row["data"].get("path", ""))
+        if (
+            path.parent.name != "设备日志"
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.parent.parent.name)
+            or not re.fullmatch(re.escape(ip) + r"_\d{6}_\d{9}(?:_\d+)?\.txt", path.name)
+        ):
+            raise ValueError("设备日志路径不正确。")
+        path = archives._local(path)
+        with path.open("rb") as stream:
+            offset = max(0, stream.seek(0, os.SEEK_END) - 262144)
+            stream.seek(offset)
+            text = stream.read(262144).decode("utf-8-sig", "replace")
+        return ("仅显示末尾 256 KiB，请在输出目录查看全文。\n" if offset else "") + text
+
+    def _inspect(self, req):
+        self.packages = []
+        db = self.db
+        packages = jobs.inspect_apks(req["paths"])
+        if "stamp" in req and (len(packages) != 1 or packages[0]["stamp"] != req["stamp"]):
+            raise ValueError("最近使用的 APK 内容已改变，请重新选择安装包并核对版本。")
+        if db.prefs["rememberApks"]:
+            old = db.recent
+            paths = {Path(p["path"]) for p in packages}
+            db.recent = (packages + [p for p in old if Path(p["path"]) not in paths])[:12]
+            try:
+                db.save()
+            except Exception:
+                db.recent = old
+                raise
+        self.packages = packages
+        if req.get("withRecent"):
+            return dict(packages=packages, recent=db.recent)
+        return packages
+
     def _handle(self, req):
         cmd = req.get("cmd")
         db = self.db
@@ -108,6 +150,7 @@ class Console:
             return dict(
                 devices=list(db.devices.values()),
                 history=db.history,
+                recent=db.recent,
                 settings=db.prefs,
                 tools=self.tools(),
                 demo=db.demo,
@@ -116,6 +159,8 @@ class Console:
             )
         if db.demo:
             raise ValueError("演示模式仅供预览，请正常启动后使用。")
+        if cmd == "logPreview":
+            return self._log_preview(req)
         if cmd == "cancel":
             self.cancel.set()
             return True
@@ -141,13 +186,25 @@ class Console:
             raise ValueError("请先等待本批任务完成，或在任务中心停止任务。")
         if cmd == "readList":
             return read_list(req["path"])
-        if cmd in ("settings", "add", "edit", "remove"):
-            snapshot = copy.deepcopy((db.prefs, db.devices))
+        if cmd == "reports":
+            return archives.list_reports(db.root, self.tools()["output"])
+        if cmd == "readReport":
+            return archives.read_report(req["path"])
+        if cmd in ("settings", "add", "edit", "remove", "group", "clearRecent"):
+            snapshot = copy.deepcopy((db.prefs, db.devices, db.recent))
             try:
                 if cmd == "settings":
                     if self.screens.snapshot():
                         raise ValueError("请先结束投屏和录屏。")
                     db.prefs = settings(req["settings"])
+                    if not db.prefs["rememberApks"]:
+                        db.recent = []
+                if cmd == "clearRecent":
+                    db.recent = []
+                if cmd == "group":
+                    group = line(req["group"])
+                    for ip in self.targets(req):
+                        db.devices[ip]["group"] = group
                 if cmd == "add":
                     for d in device_rows(req["text"], line(req.get("group", ""))):
                         db.devices.setdefault(d["ip"], d)
@@ -166,15 +223,15 @@ class Console:
                         self.views.pop(ip, None)
                 db.save()
             except Exception:
-                db.prefs, db.devices = snapshot
+                db.prefs, db.devices, db.recent = snapshot
                 raise
             if cmd == "settings":
-                return dict(settings=db.prefs, tools=self.tools())
+                return dict(settings=db.prefs, tools=self.tools(), recent=db.recent)
+            if cmd == "clearRecent":
+                return db.recent
             return list(db.devices.values())
         if cmd == "inspect":
-            self.packages = []
-            self.packages = jobs.inspect_apks(req["paths"])
-            return self.packages
+            return self._inspect(req)
         if cmd == "screen":
             ips = self.targets(req)
             if req.get("confirmed") is not True or len(ips) != 1:
@@ -239,13 +296,21 @@ class Console:
             row = self.job["rows"][ip]
             if row["state"] in FINAL:
                 return
-            row.setdefault("start", time.time())
+            now = time.time()
+            row.setdefault("start", now)
+            logs = row.setdefault("logs", [])
+            summary = message if len(message) <= 512 else message[:511] + "…"
+            if not logs or logs[-1]["message"] != summary:
+                logs.append(dict(time=now, message=summary))
+                del logs[:-40]
+            elif state in FINAL:
+                logs[-1]["time"] = now
             row["data"].update(
                 {k: v for k, v in data.items() if k not in ("files", "apps")}
             )
             row.update(state=state, message=message)
             if state in FINAL:
-                row["end"] = time.time()
+                row["end"] = now
                 d = self.db.devices[ip]
                 action = self.job["action"]
                 if state == "ok" and action == "screenshot" and data.get("path"):
@@ -335,6 +400,10 @@ class Console:
                         "读取版本",
                         "耗时(秒)",
                         "详情",
+                        "安装前版本",
+                        "安装后回读版本",
+                        "安装尝试次数",
+                        "失败详情",
                     ]
                 )
             )
@@ -354,6 +423,10 @@ class Console:
                             row["data"].get("version", ""),
                             round(row["end"] - row["start"], 2),
                             row["message"],
+                            row["data"].get("beforeVersion", ""),
+                            row["data"].get("afterVersion", ""),
+                            row["data"].get("installAttempts", ""),
+                            row["message"] if row["state"] in ("fail", "cancel") else "",
                         ]
                     )
                 )

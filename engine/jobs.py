@@ -83,6 +83,8 @@ def run(action, ips, options, emit, cancel):
         state = "running" if kind == "log" else kind
         with lock:
             data = tool.details[ip].copy()
+            if action in ("check", "install"):
+                data.setdefault("installAttempts", 0)
             if state != "running":
                 data["stage"] = {
                     "ok": "待安装" if action == "check" else "已完成",
@@ -105,16 +107,33 @@ def run(action, ips, options, emit, cancel):
     tool = Installation(adb, notify, cancel)
     tool.check_only = action == "check"
     tool.files = identities
-    observed = {ip: {} for ip in targets}
+    before = {ip: {} for ip in targets}
+    after = {ip: {} for ip in targets}
+
+    def display(versions):
+        if len(packages) == 1:
+            return next(iter(versions.values()), "")
+        return "、".join(f"{name} {value}" for name, value in versions.items())
+
+    def submit(ip, name):
+        data = tool.details[ip]
+        data["installAttempts"] = data.get("installAttempts", 0) + 1
+        # A retry needs a new readback. Preserve other packages' verified versions.
+        after[ip].pop(name, None)
+        data["afterVersion"] = display(after[ip])
 
     def version(ip, name, current):
         value = f"{current[1] or '名称未知'} ({current[0]})" if current else "未安装"
-        observed[ip][name] = value
-        tool.details[ip]["version"] = (
-            value
-            if len(packages) == 1
-            else "、".join(f"{package} {item}" for package, item in observed[ip].items())
-        )
+        data = tool.details[ip]
+        # process_package reads once before any submission, then only for verification.
+        if name not in before[ip]:
+            before[ip][name] = value
+            data["beforeVersion"] = display(before[ip])
+        else:
+            after[ip][name] = value
+            data["afterVersion"] = display(after[ip])
+        data["version"] = display(before[ip] | after[ip])
 
     tool.on_version = version
+    tool.on_submit = submit
     return tool.run(targets, packages, parallel)

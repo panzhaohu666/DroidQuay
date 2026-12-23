@@ -143,12 +143,12 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.0.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.1.0</small></div>`;
   const primary =
     page === "home"
       ? btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
       : page === "tasks"
-        ? btn("folder", "打开输出目录", "folder")
+        ? btn("reports", "历史报告", "clock", "", !!state.job) + btn("folder", "打开输出目录", "folder")
         : page === "settings"
           ? btn("save", "保存设置", "check", "primary", !!state.job)
           : btn("go", "已选 " + selected.size + " 台 · 更改选择", "device", "", false, "home");
@@ -206,7 +206,7 @@ function paintDevices() {
       ? empty("没有匹配的设备", "换一个关键词或清除筛选条件。", btn("reset", "清除筛选"))
       : empty(
           "添加第一台设备",
-          "输入终端 IP，或从 TXT、CSV 和旧版 XLS 第三列批量导入。",
+          "输入终端 IP，或从 TXT、CSV、XLS 和 XLSX 批量导入。",
           btn("add", "添加设备", "plus", "primary"),
         );
   if ($("all")) $("all").indeterminate = !all && ds.some((d) => selected.has(d.ip));
@@ -222,11 +222,23 @@ function targetCard() {
 }
 function apk() {
   const off = !!state.job || !selected.size || !packages.length;
+  const recent = state.recent?.length
+    ? `<section class="box stack">
+    <div class="spread"><h2>最近使用的 APK</h2>${btn("clearRecent", "清空记录", "", "link", !!state.job)}</div>
+    <div class="targets">${state.recent
+      .map(
+        (p, i) => `<div class="entry">
+      <div class="grow wrap"><b>${e(p.name)}</b> · ${e(p.label || p.code)}<br><small>${e(p.path)}</small></div>
+      ${btn("recentApk", "选用", "", "link", !!state.job, String(i))}</div>`,
+      )
+      .join("")}</div>
+    <small>选用时会替换当前选择并重新检查文件，不会自动安装。</small></section>`
+    : "";
   return `<div class="split"><section class="box stack"><div class="spread"><h2>安装包</h2>${btn("chooseApk", "选择 APK", "plus", "primary", !!state.job)}</div>
     ${packages.length ? packages.map((p) => `<div class="entry">${tile("package")}<div class="wrap"><b>${e(p.name)}</b><p>${e(p.label || "版本名未知")}（${e(p.code)}）</p><small>${e(p.path)}</small></div></div>`).join("") : empty("尚未选择 APK", "支持多个独立安装包。同一包名一次只能选择一个版本。")}
     <div class="note">安装并发 ${state.settings.parallel} 台。设备就绪后逐台核对版本，跳过已达标的设备，安装后再次读取版本。</div>
     <div class="actions">${btn("check", "只查版本", "search", "", off)}${btn("pending", "安装待更新 (" + pending().length + ")", "", "primary", off || !pending().length)}${btn("install", "直接安装", "", "", off)}</div></section>
-    <div class="stack">${targetCard()}<section class="box"><h2>安装记录</h2><p>查看每台终端的处理阶段、回读版本和失败详情。</p>${btn("go", "查看任务中心", "task", "", false, "tasks")}</section></div></div>`;
+    <div class="stack">${targetCard()}${recent}<section class="box"><h2>安装记录</h2><p>查看每台终端的处理阶段、回读版本和失败详情。</p>${btn("go", "查看任务中心", "task", "", false, "tasks")}</section></div></div>`;
 }
 const one = () => (selected.size === 1 ? ids()[0] : "");
 function apps() {
@@ -284,9 +296,63 @@ function monitor() {
           )
     }`;
 }
+let reportList = [],
+  detailRef = null;
+function currentJob() {
+  const list = state.job ? [state.job, ...state.history] : state.history;
+  return list.find((j) => j.id === tab) || list[0];
+}
+function refreshDetail() {
+  const target = $("rowLog");
+  if (!detailRef || !$("dialog").open || !target) return;
+  const job =
+    state.job?.id === detailRef.jobId ? state.job : state.history.find((j) => j.id === detailRef.jobId);
+  const row = job?.rows[detailRef.ip];
+  if (!row) return;
+  const d = row.data;
+  const logs = row.logs?.length ? row.logs : [{ time: row.end || row.start, message: row.message }];
+  const last = target.querySelector(".timeline");
+  const follow = !last || last.scrollHeight - last.scrollTop - last.clientHeight < 20;
+  const position = last?.scrollTop || 0;
+  const stages = logs
+    .map((l) => `<div><small>${clock(l.time)}</small><div class="wrap">${e(l.message)}</div></div>`)
+    .join("");
+  target.innerHTML = `<div class="spread"><b>${e(job.title)}</b><span class="pill ${row.state === "fail" ? "bad" : "blue"}">${e(d.stage || stateText[row.state])}</span></div>
+    ${job.action === "install" && d.installAttempts != null ? `<div class="note wrap">安装前　${e(d.beforeVersion || "未读取")}<br>回读结果　${e(d.afterVersion || (d.installAttempts ? "未回读" : "未提交"))}<br>安装尝试　${d.installAttempts} 次</div>` : d.version ? `<div class="note wrap">读取版本　${e(d.version)}</div>` : ""}
+    <div class="spread"><b>过程记录</b><small>最近 40 条</small></div>
+    <div class="timeline">${stages}</div>
+    ${job.action === "logs" && row.state === "ok" && d.path ? btn("logPreview", "预览设备日志", "doc") : ""}`;
+  const timeline = target.querySelector(".timeline");
+  timeline.scrollTop = follow ? timeline.scrollHeight : position;
+}
+async function openReport(path) {
+  const report = await call("readReport", { path });
+  const ips = report.failed.filter((ip) => device(ip));
+  modal(
+    report.title + " · " + report.date,
+    `<small class="wrap">${e(report.path)}</small>
+    <div class="note">共 ${report.rows.length} 台，失败或已停止 ${report.failed.length} 台，仍在名单中 ${ips.length} 台。选中后请核对地址，不会自动运行。</div>
+    <div class="timeline">${report.rows
+      .map(
+        (r) => `<div><div class="spread"><b class="path">${e(r.ip)}</b>
+    <span class="pill ${report.failed.includes(r.ip) ? "bad" : "neutral"}">${e(r.result)}</span></div>
+    <div class="wrap">${r.before ? "首次读取　" + e(r.before) + "<br>" : ""}${r.after ? "末次读取　" + e(r.after) : r.observed ? "读取版本　" + e(r.observed) : ""}</div>
+    <small class="wrap">${e(r.message)}</small></div>`,
+      )
+      .join("")}</div>` + btn("reports", "返回报告列表", "back"),
+    ips.length
+      ? () => {
+          resetFilters();
+          selectOnly(ips);
+          go("home");
+        }
+      : null,
+    "选中未完成的 " + ips.length + " 台",
+  );
+}
 function tasks() {
   const list = state.job ? [state.job, ...state.history] : state.history;
-  const job = list.find((j) => j.id === tab) || list[0];
+  const job = currentJob();
   if (!job)
     return `<div class="box">${empty("暂无任务记录", "完成设备检测或安装后，在这里查看每台设备的处理详情。", btn("go", "前往设备总览", "device", "primary", false, "home"))}</div>`;
   const rows = Object.entries(job.rows),
@@ -301,13 +367,13 @@ function tasks() {
     <div class="row"><span class="pill good">${job.action === "check" ? "待安装" : "成功"} ${ok}</span><span class="pill neutral">已达标 ${skip}</span><span class="pill bad">失败或停止 ${failed.length}</span></div>
     ${job.target ? `<p class="wrap">${e(job.target)}</p>` : ""}</div>
     ${table(
-      ["设备", "阶段", "读取版本", "用时", "详情"],
+      ["设备", "阶段", job.action === "install" ? "安装前 / 回读" : "读取版本", "用时", "详情"],
       rows
         .map(
           ([ip, r]) => `<tr>
      <td class="path">${e(ip)}</td><td><span class="pill ${r.state === "ok" ? "good" : r.state === "fail" ? "bad" : "blue"}">${e(r.data.stage || stateText[r.state])}</span></td>
-     <td class="wrap">${e(r.data.version || "—")}</td><td class="nowrap">${r.start ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
-     <td class="wrap">${e(r.message)}</td></tr>`,
+     <td class="wrap">${job.action === "install" && r.data.beforeVersion ? e(r.data.beforeVersion) + "<br><b>" + e(r.data.afterVersion || (r.data.installAttempts ? "未回读" : "未提交")) + "</b>" : e(r.data.version || "—")}</td><td class="nowrap">${r.start ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
+     <td class="wrap">${e(r.message)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
         )
         .join(""),
     )}
@@ -341,7 +407,9 @@ function settings() {
     <label class="label">安装并发<select id="parallel">${[1, 2, 3].map((i) => option(i, s.parallel, i + " 台")).join("")}</select></label>
     <label class="label">投屏和录屏画质<select id="quality">${["low", "standard", "high"].map((k, i) => option(k, s.quality, ["流畅", "标准", "高清"][i])).join("")}</select></label>
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
-    <div class="note">DroidQuay 1.0.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
+    <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
+    <div class="note">DroidQuay 1.1.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -393,6 +461,7 @@ function more(ips) {
     ["screenshot", "截图", "photo"],
     ["deploy", "应用部署", "package"],
     ["wall", "屏幕监控", "cast"],
+    ["group", "批量分组", "group"],
     ["reboot", "重启设备", "power"],
     ["remove", "移出名单", "x"],
   ];
@@ -536,6 +605,26 @@ async function act(action, arg, button) {
       return;
     }
     if (["mirror", "record"].includes(arg)) return beginScreen(ips[0], arg);
+    if (arg === "group") {
+      const current = device(ips[0])?.group || "";
+      const same = ips.every((ip) => device(ip)?.group === current);
+      return modal(
+        "调整分组 · " + ips.length + " 台",
+        pickTargets(ips) +
+          field("新分组", "bulkGroup", same ? current : "", "填写分组名称") +
+          '<label class="row"><input type="checkbox" id="ungroup">移出原分组，保留设备及名称</label>',
+        async () => {
+          const group = $("ungroup").checked ? "" : $("bulkGroup").value.trim();
+          if (!group && !$("ungroup").checked) throw Error("请填写分组名称，或勾选移出原分组。");
+          state.devices = await call("group", { ips, group });
+          resetFilters();
+          selectOnly(ips);
+          render();
+          toast("已更新 " + ips.length + " 台设备的分组");
+        },
+        "保存分组",
+      );
+    }
     return approve(arg, ips);
   }
   if (action === "testAll") {
@@ -549,15 +638,90 @@ async function act(action, arg, button) {
     );
     return;
   }
-  if (action === "chooseApk") {
-    const paths = await call("pick", { kind: "apks" });
+  if (action === "clearRecent") {
+    return modal(
+      "清空最近使用记录",
+      "<p>清空本机记住的 APK 路径和版本。安装包文件与当前选择将保留。</p>",
+      async () => {
+        state.recent = await call("clearRecent");
+        render();
+      },
+      "清空记录",
+      true,
+    );
+  }
+  if (action === "chooseApk" || action === "recentApk") {
+    const previous = action === "recentApk" ? state.recent[Number(arg)] : null;
+    const paths = previous ? [previous.path] : await call("pick", { kind: "apks" });
     if (paths.length) {
       packages = [];
       checked = null;
+      if (lastRequest?.packages) lastRequest = null;
       render();
-      packages = await call("inspect", { paths });
+      const result = await call("inspect", {
+        paths,
+        withRecent: true,
+        ...(previous ? { stamp: previous.stamp } : {}),
+      });
+      packages = result.packages;
+      state.recent = result.recent;
       render();
     }
+    return;
+  }
+  if (action === "reports") {
+    reportList = await call("reports");
+    return modal(
+      "历史报告",
+      `<p>从默认和当前输出目录读取最近 200 份报告，也可打开其他目录中的 CSV 文件。</p>
+      ${btn("pickReport", "打开其他 CSV", "folder")}
+      <div class="timeline">${
+        reportList.length
+          ? reportList
+              .map(
+                (
+                  r,
+                  i,
+                ) => `<div><div class="spread"><b>${e(r.title)}</b>${btn("readReport", "查看", "", "link", false, String(i))}</div>
+      <small>${e(r.date)}</small><br><small class="wrap">${e(r.path)}</small></div>`,
+              )
+              .join("")
+          : "<p>没有找到可读的报告。</p>"
+      }</div>`,
+    );
+  }
+  if (action === "readReport") return openReport(reportList[Number(arg)].path);
+  if (action === "pickReport") {
+    const [path] = await call("pick", { kind: "report" });
+    if (path) await openReport(path);
+    return;
+  }
+  if (action === "rowDetail") {
+    detailRef = { jobId: currentJob().id, ip: arg };
+    modal("设备详情 · " + arg, '<div class="stack" id="rowLog"></div>');
+    refreshDetail();
+    return;
+  }
+  if (action === "logPreview") {
+    const ref = detailRef;
+    const data = await call("logPreview", ref);
+    if (!$("rowLog") || !$("dialog").open || ref !== detailRef) return;
+    modal(
+      "设备日志 · " + ref.ip,
+      `<input type="search" id="findLog" aria-label="查找日志" placeholder="按关键词筛选日志行">
+      <pre id="logText" class="timeline"></pre>`,
+    );
+    const output = $("logText");
+    output.textContent = data;
+    $("findLog").addEventListener("input", (ev) => {
+      const term = ev.target.value.trim().toLowerCase();
+      output.textContent = term
+        ? data
+            .split("\n")
+            .filter((line) => line.toLowerCase().includes(term))
+            .join("\n") || "没有匹配的日志。"
+        : data;
+    });
     return;
   }
   if (["install", "pending", "check"].includes(action))
@@ -632,6 +796,7 @@ async function act(action, arg, button) {
     let settings = {};
     for (const k of ["adb", "scrcpy", "output", "theme", "quality", "parallel"]) settings[k] = $(k).value;
     settings.parallel = Number(settings.parallel);
+    settings.rememberApks = !!$("rememberApks").checked;
     Object.assign(state, await call("settings", { settings }));
     render();
     toast("设置已保存");
@@ -646,6 +811,7 @@ function refreshProgress() {
     frame = 0;
     if (page === "tasks") render();
     else if (page !== "settings") chromeUI();
+    refreshDetail();
   });
 }
 function onMessage({ data: m }) {
@@ -678,6 +844,7 @@ function onMessage({ data: m }) {
     if ($("dialog").open && $("dialog").querySelector(".danger")?.textContent === "停止任务") dismiss();
     if (page !== "settings") render();
     else chromeUI();
+    refreshDetail();
     toast(
       m.warning ||
         (failed.length ? j.title + " · " + failed.length + " 台未完成，详情见任务中心" : j.title + "已完成"),

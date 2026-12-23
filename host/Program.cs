@@ -88,7 +88,7 @@ sealed class Desktop : Form
     {
         this.demo = demo;
         this.capture = capture;
-        Text = "DroidQuay 1.0.0" + (demo ? " · 演示" : "");
+        Text = "DroidQuay 1.1.0" + (demo ? " · 演示" : "");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(246, 248, 252);
         Controls.Add(web);
@@ -262,7 +262,8 @@ sealed class Desktop : Form
                 "apks" => "安卓安装包|*.apk",
                 "adb" => "Android 调试桥|adb.exe",
                 "scrcpy" => "投屏组件|scrcpy.exe",
-                "list" => "设备清单|*.txt;*.csv;*.xls",
+                "list" => "设备清单|*.txt;*.csv;*.xls;*.xlsx",
+                "report" => "设备任务报告|*.csv",
                 "file" => "所有文件|*.*",
                 _ => throw new ArgumentException("未知的文件类型。")
             }

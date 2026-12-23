@@ -105,7 +105,16 @@ class Jobs(unittest.TestCase):
             job = self.events[-1]["job"]
             self.assertEqual({ip: r["state"] for ip, r in job["rows"].items()}, dict.fromkeys(devices, expected))
             with Path(job["csv"]).open(encoding="utf-8-sig", newline="") as stream:
-                self.assertCountEqual([r["IP"] for r in csv.DictReader(stream)], devices)
+                rows = list(csv.DictReader(stream))
+                self.assertCountEqual([r["IP"] for r in rows], devices)
+            if action == "install":
+                changed = expected == "ok"
+                for row in rows:
+                    self.assertEqual(row["安装前版本"], "2.3.0 (31)" if changed else "2.4.0 (31)")
+                    self.assertEqual(row["安装后回读版本"], "2.4.0 (31)" if changed else "")
+                    self.assertEqual(row["安装尝试次数"], "1" if changed else "0")
+                    self.assertEqual(row["失败详情"], "")
+                    self.assertEqual(row["读取版本"], "2.4.0 (31)")
             submitted = [args[1] for args in self.calls if args[2:3] == ["install"]]
             self.assertCountEqual(submitted, [] if action == "check" else [ip + ":5555" for ip in devices])
         saved = Console(self.directory, self.events.append).handle(dict(cmd="init"))
@@ -166,6 +175,9 @@ class Jobs(unittest.TestCase):
         self.assertEqual(self.task("check")[HOST][0], "ok")
         self.assertFalse(any("install" in args for args in self.calls))
         self.assertEqual(self.events[-1][3]["version"], "2.3.0 (31)")
+        self.assertEqual(self.events[-1][3]["beforeVersion"], "2.3.0 (31)")
+        self.assertFalse(self.events[-1][3].get("afterVersion"))
+        self.assertEqual(self.events[-1][3]["installAttempts"], 0)
         self.assertIn("待安装", self.events[-1][2])
 
     def test_install_deduplicates_and_returns_one_final_event_per_ip(self):
@@ -189,12 +201,69 @@ class Jobs(unittest.TestCase):
 
     def test_changed_file_while_waiting_rechecked_before_install(self):
         def alter_file(*event):
+            self.events.append(event)
             if event[1] == "running":
                 self.apk.write_bytes(b"changed")
 
         self.send = alter_file
         self.assertEqual(self.task("install")[HOST][0], "fail")
         self.assertFalse(any("install" in args for args in self.calls))
+        self.assertEqual(self.events[-1][3]["installAttempts"], 0)
+
+    def test_first_install_is_not_mistaken_for_missing_readback(self):
+        with patch.object(Installation, "version", side_effect=[None, (31, "2.4.0")]):
+            self.assertEqual(self.task("install")[HOST][0], "ok")
+        data = self.events[-1][3]
+        self.assertEqual(data["beforeVersion"], "未安装")
+        self.assertEqual(data["afterVersion"], "2.4.0 (31)")
+        self.assertEqual(data["installAttempts"], 1)
+
+    def test_cancel_after_submission_never_invents_readback(self):
+        def issue(args, timeout):
+            if args[2:3] == ["install"]:
+                self.stop.set()
+            return self.command(args, timeout)
+
+        with patch.object(Installation, "command", side_effect=issue):
+            self.assertEqual(self.task("install")[HOST][0], "cancel")
+        data = self.events[-1][3]
+        self.assertEqual(data["beforeVersion"], "2.3.0 (31)")
+        self.assertFalse(data.get("afterVersion"))
+        self.assertEqual(data["installAttempts"], 1)
+
+    def test_readback_after_previous_attempt_is_invalidated_on_retry(self):
+        def issue(args, timeout):
+            if args[2:3] == ["install"]:
+                return next(outcomes)
+            return self.command(args, timeout)
+
+        outcomes = iter([(1, "device offline"), (1, "Failure [INSTALL_FAILED_USER_RESTRICTED]")])
+        def fast(*args):
+            return Installation(*args, interval=0.001)
+
+        with (
+            patch.object(Installation, "command", side_effect=issue),
+            patch("engine.jobs.Installation", side_effect=fast),
+        ):
+            self.assertEqual(self.task("install")[HOST][0], "fail")
+        data = self.events[-1][3]
+        self.assertTrue(any(ev[3].get("afterVersion") == "2.3.0 (31)" for ev in self.events))
+        self.assertFalse(data.get("afterVersion"))
+        self.assertEqual(data["installAttempts"], 2)
+
+    def test_multiple_packages_partial_failure_only_lists_actual_readbacks(self):
+        second = self.directory / "two.apk"
+        second.write_bytes(apk(manifest(package="org.example.secondary", ver="2.4.0")).getvalue())
+        self.options["packages"] = jobs.inspect_apks([str(self.apk), str(second)])
+        with patch.object(
+            Installation, "version",
+            side_effect=[None, (31, "2.4.0"), (31, "2.2.0"), OSError("读取失败")],
+        ):
+            self.assertEqual(self.task("install")[HOST][0], "fail")
+        data = self.events[-1][3]
+        self.assertEqual(data["beforeVersion"], "org.example.app 未安装、org.example.secondary 2.2.0 (31)")
+        self.assertEqual(data["afterVersion"], "org.example.app 2.4.0 (31)")
+        self.assertEqual(data["installAttempts"], 2)
 
     def test_multiple_versions_keep_package_names(self):
         second = self.directory / "two.apk"

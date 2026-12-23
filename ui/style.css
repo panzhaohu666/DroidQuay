@@ -661,6 +661,34 @@ dialog .error {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.timeline {
+  max-height: 43vh;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+}
+.timeline > div,
+.timeline > p {
+  padding: 10px 13px;
+}
+.timeline > div + div {
+  border-top: 1px solid var(--line);
+}
+dialog:has(#logText),
+dialog:has(#rowLog) {
+  width: min(730px, 92vw);
+}
+#logText {
+  margin: 0;
+  max-height: 58vh;
+  padding: 14px;
+  background: var(--soft);
+  font:
+    13px/1.6 Consolas,
+    monospace;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .dialog-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
