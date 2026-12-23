@@ -1,0 +1,375 @@
+"""Local JSON command dispatcher. Only explicit, registered devices are eligible."""
+
+import base64
+import copy
+import os
+import sys
+import threading
+import time
+import uuid
+from pathlib import Path
+
+from . import jobs, extras
+from .batch_log import _report_row
+from .media import Sessions
+from .operations import _ops_targets
+from .storage import Registry, device_rows, line, read_list, settings
+
+NAMES = {
+    "ping": "网络检测",
+    "health": "设备体检",
+    "logs": "获取日志",
+    "screenshot": "截图",
+    "check": "查询版本",
+    "install": "安装应用",
+    "reboot": "重启设备",
+    "apps": "读取应用",
+    "launch": "启动应用",
+    "stopApp": "停止应用",
+    "files": "浏览目录",
+    "pull": "下载文件",
+    "push": "上传文件",
+}
+EXTRA = {"apps", "launch", "stopApp", "files", "pull", "push"}
+CONFIRM = {
+    "install",
+    "reboot",
+    "launch",
+    "stopApp",
+    "push",
+    "pull",
+    "logs",
+    "screenshot",
+}
+FINAL = {"ok", "skip", "fail", "cancel"}
+
+
+def default_platform():
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parents[1] / "platform"
+    return Path(__file__).resolve().parents[1] / "platform"
+
+
+def validate_tool(path, key):
+    p = Path(path)
+    if (
+        not p.is_absolute()
+        or str(p).startswith("\\\\")
+        or p.name.lower() != key + ".exe"
+        or not p.is_file()
+    ):
+        raise ValueError("在系统设置中选择本机 " + key + ".exe。")
+    return str(p)
+
+
+class Console:
+    def __init__(self, root, send, demo=False):
+        self.db = Registry(root, demo)
+        self.send = send
+        self.screens = Sessions(self.media_event)
+        self.lock = threading.RLock()
+        self.cancel = threading.Event()
+        self.job = None
+        self.thread = None
+        self.packages = []
+        self.views = {}
+
+    def tools(self):
+        opts = dict(self.db.prefs)
+        for key in ("adb", "scrcpy"):
+            if not opts[key]:
+                p = default_platform() / (key + ".exe")
+                if p.is_file():
+                    opts[key] = str(p)
+        if not opts["output"]:
+            opts["output"] = str(self.db.root / "Exports")
+        return opts
+
+    def media_event(self, ip, mode, status, message):
+        self.send(dict(event="media", ip=ip, mode=mode, status=status, message=message))
+
+    def targets(self, req):
+        raw = req.get("ips")
+        if not isinstance(raw, list) or not all(isinstance(i, str) for i in raw):
+            raise ValueError("请勾选设备。")
+        ips = _ops_targets(raw)
+        if any(ip not in self.db.devices for ip in ips):
+            raise ValueError("名单已变更，请重新选择设备。")
+        return ips
+
+    def handle(self, req):
+        with self.lock:
+            return self._handle(req)
+
+    def _handle(self, req):
+        cmd = req.get("cmd")
+        db = self.db
+        if cmd == "init":
+            return dict(
+                devices=list(db.devices.values()),
+                history=db.history,
+                settings=db.prefs,
+                tools=self.tools(),
+                demo=db.demo,
+                sessions=self.screens.snapshot(),
+                job=self.job,
+            )
+        if db.demo:
+            raise ValueError("演示模式仅供预览，请正常启动后使用。")
+        if cmd == "cancel":
+            self.cancel.set()
+            return True
+        if cmd == "stopAll":
+            self.screens.stop_all()
+            return True
+        if cmd == "endScreen":
+            self.screens.stop(self.targets(req)[0])
+            return True
+        if cmd == "folder":
+            folder = Path(self.tools()["output"])
+            folder.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(folder), "explore")
+            return True
+        if cmd == "image":
+            file = self.views[self.targets(req)[0]]
+            if file.suffix.lower() != ".png" or file.stat().st_size > 12 * 1024 * 1024:
+                raise ValueError("预览过大，请在输出目录查看。")
+            return "data:image/png;base64," + base64.b64encode(
+                file.read_bytes()
+            ).decode("ascii")
+        if self.job is not None:
+            raise ValueError("请先等待本批任务完成，或在任务中心停止任务。")
+        if cmd == "readList":
+            return read_list(req["path"])
+        if cmd in ("settings", "add", "edit", "remove"):
+            snapshot = copy.deepcopy((db.prefs, db.devices))
+            try:
+                if cmd == "settings":
+                    if self.screens.snapshot():
+                        raise ValueError("请先结束投屏和录屏。")
+                    db.prefs = settings(req["settings"])
+                if cmd == "add":
+                    for d in device_rows(req["text"], line(req.get("group", ""))):
+                        db.devices.setdefault(d["ip"], d)
+                    if len(db.devices) > 1000:
+                        raise ValueError("单个工作区最多保存 1000 台设备。")
+                if cmd == "edit":
+                    db.devices[req["ip"]].update(
+                        name=line(req["name"]), group=line(req["group"])
+                    )
+                if cmd == "remove":
+                    ips = self.targets(req)
+                    if set(ips) & self.screens.snapshot().keys():
+                        raise ValueError("请先结束这些设备的投屏或录屏。")
+                    for ip in ips:
+                        db.devices.pop(ip)
+                        self.views.pop(ip, None)
+                db.save()
+            except Exception:
+                db.prefs, db.devices = snapshot
+                raise
+            if cmd == "settings":
+                return dict(settings=db.prefs, tools=self.tools())
+            return list(db.devices.values())
+        if cmd == "inspect":
+            self.packages = []
+            self.packages = jobs.inspect_apks(req["paths"])
+            return self.packages
+        if cmd == "screen":
+            ips = self.targets(req)
+            if req.get("confirmed") is not True or len(ips) != 1:
+                raise ValueError("请确认一台设备。")
+            opts = self.tools()
+            for k in ("adb", "scrcpy"):
+                opts[k] = validate_tool(opts[k], k)
+            opts["control"] = req.get("control") is True
+            self.screens.start(ips[0], req["mode"], opts)
+            return self.screens.snapshot()
+        if cmd != "run" or req.get("action") not in NAMES:
+            raise ValueError("不支持的操作。")
+        action = req["action"]
+        ips = self.targets(req)
+        if action in CONFIRM and req.get("confirmed") is not True:
+            raise ValueError("请先核对本次操作和设备名单。")
+        if action in {"files", "apps", "pull"} and len(ips) != 1:
+            raise ValueError("请只选一台设备。")
+        if (
+            action in {"install", "reboot", "stopApp"}
+            and set(ips) & self.screens.snapshot().keys()
+        ):
+            raise ValueError("请先结束目标设备的投屏或录屏。")
+        options = self.tools()
+        if action != "ping":
+            options["adb"] = validate_tool(options["adb"], "adb")
+        if action in ("check", "install"):
+            if not self.packages or self.packages != req.get("packages"):
+                raise ValueError("请重新选择 APK 并核对目标版本。")
+            options["packages"] = self.packages
+        for key in ("package", "remote", "local"):
+            if key in req:
+                options[key] = req[key]
+        now = time.time()
+        title = NAMES[action]
+        target = "、".join(
+            p["name"] + " " + (p["label"] or str(p["code"]))
+            for p in options.get("packages", [])
+        )
+        self.job = dict(
+            id=uuid.uuid4().hex[:12],
+            title=title,
+            action=action,
+            start=now,
+            target=target,
+            rows={i: dict(state="queued", message="排队中", data={}) for i in ips},
+        )
+        snapshot = copy.deepcopy(self.job)
+        self.cancel = threading.Event()
+        self.thread = threading.Thread(
+            target=self.execute, args=(action, ips, options), daemon=True
+        )
+        try:
+            self.thread.start()
+        except RuntimeError:
+            self.job = None
+            raise
+        return snapshot
+
+    def emit(self, ip, state, message, data):
+        with self.lock:
+            row = self.job["rows"][ip]
+            if row["state"] in FINAL:
+                return
+            row.setdefault("start", time.time())
+            row["data"].update(
+                {k: v for k, v in data.items() if k not in ("files", "apps")}
+            )
+            row.update(state=state, message=message)
+            if state in FINAL:
+                row["end"] = time.time()
+                d = self.db.devices[ip]
+                action = self.job["action"]
+                if state == "ok" and action == "screenshot" and data.get("path"):
+                    self.views[ip] = Path(data["path"])
+                if action in ("health", "ping"):
+                    reached = state == "ok" or row["data"].get("reachable") is True
+                    d.update(
+                        online=reached if state != "cancel" else None,
+                        seen=time.time(),
+                        source=action,
+                    )
+                if action == "health" and state == "ok":
+                    d.update(
+                        {k: data[k] for k in ("model", "android", "space") if k in data}
+                    )
+                if action in ("check", "install") and "version" in row["data"]:
+                    d.update(version=row["data"]["version"])
+            self.send(
+                dict(
+                    event="progress",
+                    jobId=self.job["id"],
+                    ip=ip,
+                    row=copy.deepcopy(row),
+                    extra={k: data[k] for k in ("files", "apps") if k in data},
+                )
+            )
+
+    def execute(self, action, ips, options):
+        error = "未收到设备结果，请核实。"
+        try:
+            runner = extras.run_extra if action in EXTRA else jobs.run
+            runner(action, ips, options, self.emit, self.cancel)
+        except Exception as exc:
+            error = f"{type(exc).__name__} · {exc}"
+        with self.lock:
+            job = self.job
+            for ip in ips:
+                if job["rows"][ip]["state"] not in FINAL:
+                    self.emit(ip, "fail", error, {})
+            job["end"] = time.time()
+            self.db.history = [job] + self.db.history[:29]
+            warnings = []
+            try:
+                self.export(job, Path(options["output"]))
+            except OSError as exc:
+                warnings.append("结果导出失败 " + str(exc))
+            try:
+                self.db.save()
+            except OSError as exc:
+                warnings.append("本地记录保存失败 " + str(exc))
+            self.job = None
+            self.send(
+                dict(
+                    event="done",
+                    job=job,
+                    devices=list(self.db.devices.values()),
+                    warning="，".join(warnings),
+                )
+            )
+
+    @staticmethod
+    def export(job, folder):
+        folder = folder / "Reports"
+        folder.mkdir(parents=True, exist_ok=True)
+        prefix = (
+            time.strftime("%Y%m%d_%H%M%S", time.localtime(job["start"]))
+            + "_"
+            + job["id"]
+        )
+        path = folder / (prefix + ".csv")
+        labels = {
+            "ok": "待安装" if job["action"] == "check" else "成功",
+            "fail": "失败",
+            "cancel": "已停止",
+            "skip": "已达标",
+        }
+        failed = []
+        with path.open("x", encoding="utf-8-sig", newline="") as fp:
+            fp.write(
+                _report_row(
+                    [
+                        "任务",
+                        "开始时间",
+                        "IP",
+                        "结果",
+                        "目标",
+                        "读取版本",
+                        "耗时(秒)",
+                        "详情",
+                    ]
+                )
+            )
+            for ip, row in job["rows"].items():
+                if row["state"] in ("fail", "cancel"):
+                    failed.append(ip)
+                fp.write(
+                    _report_row(
+                        [
+                            job["title"],
+                            time.strftime(
+                                "%Y-%m-%d %H:%M:%S", time.localtime(job["start"])
+                            ),
+                            ip,
+                            labels[row["state"]],
+                            job["target"],
+                            row["data"].get("version", ""),
+                            round(row["end"] - row["start"], 2),
+                            row["message"],
+                        ]
+                    )
+                )
+        job["csv"] = str(path)
+        if failed:
+            with (folder / (prefix + "_retry.txt")).open(
+                "x", encoding="utf-8-sig"
+            ) as fp:
+                fp.write("\n".join(failed) + "\n")
+
+    def shutdown(self):
+        self.cancel.set()
+        if self.thread:
+            self.thread.join(timeout=4)
+        self.screens.stop_all()
+        for _ in range(100):
+            if not self.screens.snapshot():
+                break
+            time.sleep(0.1)

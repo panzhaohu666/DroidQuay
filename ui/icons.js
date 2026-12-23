@@ -1,0 +1,36 @@
+"use strict";
+const paths = {
+  device: "M3 4h18v13H3z M8 21h8 M12 17v4 M7 8h.1 M10 8h.1",
+  grid: "M3 3h7v7H3z M14 3h7v7h-7z M3 14h7v7H3z M14 14h7v7h-7z",
+  package: "m3 7 9-5 9 5v10l-9 5-9-5z M3 7l9 5 9-5 M12 12v10 M7.5 4.5l9 5",
+  cast: "M3 9V5q0-2 2-2h14q2 0 2 2v12q0 2-2 2h-4 M3 13a8 8 0 0 1 8 8 M3 17a4 4 0 0 1 4 4 M3 21h.01",
+  file: "M2 7q0-2 2-2h5l2.5 3H20q2 0 2 2v8q0 2-2 2H4q-2 0-2-2z",
+  task: "M9 5H5v16h14V5h-4 M9 3h6v4H9z M8 12l1 1 2-2 M14 12h2 M8 17l1 1 2-2 M14 17h2",
+  gear: "m9 3 .6-1h4.8l.8 3 2 .9 2.6-1 2.2 4-2 2v2.3l2 2-2.2 4-2.6-1-2 .9-.8 3H9.6l-.8-3-2-.9-2.6 1-2.2-4 2-2v-2.3l-2-2 2.2-4 2.6 1 2-.9z M15.3 12a3.3 3.3 0 1 1-6.6 0 3.3 3.3 0 1 1 6.6 0",
+  plus: "M5 12h14 M12 5v14",
+  x: "M6 6l12 12 M18 6 6 18",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0 M15 15l6 6",
+  pulse: "M2 12h5l3-8 4 16 3-8h5",
+  clock: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2",
+  check: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M8 12l3 3 5-6",
+  warn: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v6 M12 16.5h.1",
+  play: "M6 4l13 8-13 8z",
+  end: "M5 5h14v14H5z",
+  upload: "M3 15v5h18v-5 M12 15V3 M7 8l5-5 5 5",
+  down: "M3 15v5h18v-5 M12 3v12 M7 10l5 5 5-5",
+  edit: "M3 21l4.5-1 13-13-3.5-3.5-13 13z M14 6.5l3.5 3.5",
+  power: "M12 2v10 M6 5.5a9 9 0 1 0 12 0",
+  photo: "M2 7h5l2-3h6l2 3h5v13H2z M16 13a4 4 0 1 1-8 0 4 4 0 1 1 8 0",
+  back: "M20 12H4 M11 5l-7 7 7 7",
+  more: "M5 12h.1 M12 12h.1 M19 12h.1",
+  folder: "M2 7q0-2 2-2h5l2.5 3H20q2 0 2 2v8q0 2-2 2H4q-2 0-2-2z",
+  doc: "M5 2h9l5 5v15H5z M14 2v6h5 M9 13h6 M9 17h4",
+  group: "M3 3h7v7H3z M14 14h7v7h-7z M6 14v4h4 M14 6h4v4",
+  link: "M9 15l6-6 M13 6l1.5-1.5a4 4 0 0 1 5.6 5.6L17 13 M11 18l-1.5 1.5a4 4 0 0 1-5.6-5.6L7 11",
+  rec: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0",
+  arrow: "M6 9l6 6 6-6",
+  right: "M9 6l6 6-6 6",
+};
+function icon(name, size = 17) {
+  return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="${name === "more" ? 3.4 : 1.8}" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name] || paths.device}"/></svg>`;
+}

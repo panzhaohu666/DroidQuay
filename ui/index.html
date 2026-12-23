@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+  <title>DroidQuay</title>
+  <link rel="stylesheet" href="style.css">
+  <script defer src="model.js"></script>
+  <script defer src="icons.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <aside>
+    <div class="brand">
+      <svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#346efa"/>
+        <path d="M10 9h8a9 9 0 0 1 0 18h-8z" fill="none" stroke="#fff" stroke-width="4"/>
+        <circle cx="18" cy="18" r="3" fill="#77f1d3"/>
+      </svg><b>DroidQuay</b>
+    </div>
+    <nav id="nav" aria-label="主菜单"></nav>
+    <div id="sidefoot"></div>
+  </aside>
+  <main>
+    <header id="toolbar"></header>
+    <div id="page"><p>正在载入本地工作区…</p></div>
+    <footer id="footer"></footer>
+  </main>
+  <dialog id="dialog"></dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>
