@@ -85,6 +85,7 @@ def run(action, ips, options, emit, cancel):
             data = tool.details[ip].copy()
             if action in ("check", "install"):
                 data.setdefault("installAttempts", 0)
+                data.setdefault("reconnects", 0)
             if state != "running":
                 data["stage"] = {
                     "ok": "待安装" if action == "check" else "已完成",
@@ -109,6 +110,7 @@ def run(action, ips, options, emit, cancel):
     tool.files = identities
     before = {ip: {} for ip in targets}
     after = {ip: {} for ip in targets}
+    latest = {ip: {} for ip in targets}
 
     def display(versions):
         if len(packages) == 1:
@@ -125,14 +127,15 @@ def run(action, ips, options, emit, cancel):
     def version(ip, name, current):
         value = f"{current[1] or '名称未知'} ({current[0]})" if current else "未安装"
         data = tool.details[ip]
-        # process_package reads once before any submission, then only for verification.
+        # A reconnect during preflight can re-read the same package before submission.
         if name not in before[ip]:
             before[ip][name] = value
             data["beforeVersion"] = display(before[ip])
-        else:
+        elif data["attempt"]:
             after[ip][name] = value
             data["afterVersion"] = display(after[ip])
-        data["version"] = display(before[ip] | after[ip])
+        latest[ip][name] = value
+        data["version"] = display(latest[ip])
 
     tool.on_version = version
     tool.on_submit = submit

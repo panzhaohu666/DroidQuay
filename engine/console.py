@@ -13,7 +13,9 @@ from pathlib import Path
 from . import archives, jobs, extras
 from .batch_log import _report_row
 from .media import Sessions
+from .monitor import Monitor
 from .operations import _ops_targets
+from .recovery import InstallJournal
 from .storage import Registry, device_rows, line, read_list, settings
 
 NAMES = {
@@ -68,12 +70,31 @@ class Console:
         self.db = Registry(root, demo)
         self.send = send
         self.screens = Sessions(self.media_event)
+        self.monitor = Monitor(send)
         self.lock = threading.RLock()
         self.cancel = threading.Event()
         self.job = None
         self.thread = None
         self.packages = []
         self.views = {}
+        self.journal = InstallJournal(self.db.root)
+        self.journal_warning = ""
+        self.startup_warning = "" if demo else self._recover_install()
+
+    def _recover_install(self):
+        try:
+            job = self.journal.recover()
+            if job is None:
+                return ""
+            if any(j["id"] == job["id"] for j in self.db.history):
+                self.journal.finish()
+                return ""
+            self.db.history = [job] + self.db.history[:29]
+            self.db.save()
+            self.journal.finish()
+        except (OSError, ValueError, RecursionError) as exc:
+            return f"安装恢复记录处理失败，已保留原记录。请检查本地工作区。{exc}"
+        return "已恢复上次中断的安装记录。请在任务中心查看待核实设备，先查版本与空间。"
 
     def tools(self):
         opts = dict(self.db.prefs)
@@ -155,10 +176,14 @@ class Console:
                 tools=self.tools(),
                 demo=db.demo,
                 sessions=self.screens.snapshot(),
+                monitor=self.monitor.snapshot(),
+                startupWarning=self.startup_warning,
                 job=self.job,
             )
         if db.demo:
             raise ValueError("演示模式仅供预览，请正常启动后使用。")
+        if cmd == "stopMonitor":
+            return self.monitor.stop()
         if cmd == "logPreview":
             return self._log_preview(req)
         if cmd == "cancel":
@@ -184,6 +209,12 @@ class Console:
             ).decode("ascii")
         if self.job is not None:
             raise ValueError("请先等待本批任务完成，或在任务中心停止任务。")
+        if cmd == "startMonitor":
+            if req.get("confirmed") is not True:
+                raise ValueError("请先确认自动刷新的设备清单。")
+            ips = self.targets(req)
+            adb = validate_tool(self.tools()["adb"], "adb")
+            return self.monitor.start(ips, adb, req.get("interval", 60))
         if cmd == "readList":
             return read_list(req["path"])
         if cmd == "reports":
@@ -196,7 +227,10 @@ class Console:
                 if cmd == "settings":
                     if self.screens.snapshot():
                         raise ValueError("请先结束投屏和录屏。")
-                    db.prefs = settings(req["settings"])
+                    updated = settings(req["settings"])
+                    if self.monitor.snapshot()["active"] and db.prefs["adb"] != updated["adb"]:
+                        raise ValueError("请先停止自动刷新，再更换 ADB 路径。")
+                    db.prefs = updated
                     if not db.prefs["rememberApks"]:
                         db.recent = []
                 if cmd == "clearRecent":
@@ -216,6 +250,8 @@ class Console:
                     )
                 if cmd == "remove":
                     ips = self.targets(req)
+                    if set(ips).intersection(self.monitor.snapshot()["ips"]):
+                        raise ValueError("请先停止自动刷新，再移出这些设备。")
                     if set(ips) & self.screens.snapshot().keys():
                         raise ValueError("请先结束这些设备的投屏或录屏。")
                     for ip in ips:
@@ -271,7 +307,7 @@ class Console:
             p["name"] + " " + (p["label"] or str(p["code"]))
             for p in options.get("packages", [])
         )
-        self.job = dict(
+        job = dict(
             id=uuid.uuid4().hex[:12],
             title=title,
             action=action,
@@ -279,15 +315,31 @@ class Console:
             target=target,
             rows={i: dict(state="queued", message="排队中", data={}) for i in ips},
         )
-        snapshot = copy.deepcopy(self.job)
+        snapshot = copy.deepcopy(job)
+        if action == "install":
+            try:
+                self.journal.begin(job)
+            except FileExistsError as exc:
+                raise ValueError("上次的安装恢复记录尚未处理。请重启程序并检查恢复提示。") from exc
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"无法建立安装恢复记录，未开始安装。{exc}") from exc
+            self.journal_warning = ""
+        self.monitor.pause()
+        self.job = job
         self.cancel = threading.Event()
-        self.thread = threading.Thread(
-            target=self.execute, args=(action, ips, options), daemon=True
-        )
         try:
+            self.thread = threading.Thread(
+                target=self.execute, args=(action, ips, options), daemon=True
+            )
             self.thread.start()
-        except RuntimeError:
+        except (RuntimeError, OSError):
             self.job = None
+            self.thread = None
+            try:
+                if action == "install":
+                    self.journal.finish()
+            finally:
+                self.monitor.resume()
             raise
         return snapshot
 
@@ -313,6 +365,11 @@ class Console:
                 row["end"] = now
                 d = self.db.devices[ip]
                 action = self.job["action"]
+                if action == "install":
+                    try:
+                        self.journal.append(ip, row)
+                    except (OSError, ValueError) as exc:
+                        self.journal_warning = "安装中断恢复记录写入失败 " + str(exc)
                 if state == "ok" and action == "screenshot" and data.get("path"):
                     self.views[ip] = Path(data["path"])
                 if action in ("health", "ping"):
@@ -353,6 +410,8 @@ class Console:
             job["end"] = time.time()
             self.db.history = [job] + self.db.history[:29]
             warnings = []
+            if action == "install" and self.journal_warning:
+                warnings.append(self.journal_warning)
             try:
                 self.export(job, Path(options["output"]))
             except OSError as exc:
@@ -361,11 +420,23 @@ class Console:
                 self.db.save()
             except OSError as exc:
                 warnings.append("本地记录保存失败 " + str(exc))
+            else:
+                if action == "install":
+                    try:
+                        self.journal.finish()
+                    except (OSError, ValueError) as exc:
+                        warnings.append("安装恢复记录清理失败 " + str(exc))
             self.job = None
+            try:
+                monitor = self.monitor.resume()
+            except (OSError, RuntimeError) as exc:
+                monitor = self.monitor.stop()
+                warnings.append("自动刷新恢复失败 " + str(exc))
             self.send(
                 dict(
                     event="done",
                     job=job,
+                    monitor=monitor,
                     devices=list(self.db.devices.values()),
                     warning="，".join(warnings),
                 )
@@ -404,6 +475,8 @@ class Console:
                         "安装后回读版本",
                         "安装尝试次数",
                         "失败详情",
+                        "安装预检",
+                        "重连次数",
                     ]
                 )
             )
@@ -427,6 +500,8 @@ class Console:
                             row["data"].get("afterVersion", ""),
                             row["data"].get("installAttempts", ""),
                             row["message"] if row["state"] in ("fail", "cancel") else "",
+                            row["data"].get("preflight", ""),
+                            row["data"].get("reconnects", ""),
                         ]
                     )
                 )
@@ -439,6 +514,7 @@ class Console:
 
     def shutdown(self):
         self.cancel.set()
+        self.monitor.stop()
         if self.thread:
             self.thread.join(timeout=4)
         self.screens.stop_all()

@@ -6,6 +6,33 @@ const devices = [
   { ip: "192.0.2.5", group: "A", name: "北门", online: false },
   { ip: "192.0.2.6", group: "B", name: "大堂" },
 ];
+test("automatic refresh keeps Ping and ADB results separate", () => {
+  const base = { ip: "192.0.2.4", source: "ping", online: false, seen: 10 };
+  const observation = { ip: base.ip, online: true, seen: 12, status: "online", generation: 3 };
+  const session = { active: true, ips: [base.ip], generation: 3 };
+  assert.equal(model.statusText(base), "Ping 未响应");
+  assert.equal(model.statusText(model.observed(base, observation, session)), "ADB 在线");
+  assert.equal(model.observed(base, observation, { ...session, active: false }), base);
+  assert.equal(model.observed(base, observation, { ...session, generation: 5 }), base);
+  assert.equal(model.observed(base, observation, { ...session, ips: [] }), base);
+  assert.equal(model.observed(base, { ...observation, seen: 2 }, session), base);
+  assert.equal(base.online, false);
+});
+test("authorization failures are neither connected nor untested", () => {
+  const row = { ...devices[0], online: null, adbStatus: "unauthorized" };
+  assert.equal(model.statusText(row), "未授权");
+  assert.deepEqual(model.filter([row], "", "", "unknown"), []);
+  assert.deepEqual(model.filter([row], "", "", "offline"), [row]);
+  assert.deepEqual(model.filter([row], "", "", "online"), []);
+});
+test("package position and reconnect count are shown without inventing percentages", () => {
+  assert.equal(
+    model.stageInfo({ packageIndex: 1, packageTotal: 2, reconnects: 3 }),
+    "第 1/2 个包 · 重连 3 次",
+  );
+  assert.equal(model.stageInfo({ reconnects: 1 }), "重连 1 次");
+  assert.equal(model.stageInfo({}), "");
+});
 test("filter and select only visible rows", () => {
   assert.deepEqual(model.filter(devices, "门", "A", "offline"), [devices[1]]);
   assert.deepEqual(model.filter(devices, "", "B", "unknown"), [devices[2]]);

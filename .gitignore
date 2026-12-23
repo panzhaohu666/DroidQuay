@@ -26,6 +26,8 @@ scrcpy-server
 # Never commit live device data or credentials
 workspace.json
 workspace.tmp
+active-install.jsonl
+.install-*
 Exports/
 Reports/
 WebView/

@@ -46,6 +46,11 @@ const stateText = {
 };
 const selected = new Set(),
   thumbs = new Map();
+const observations = new Map(),
+  pendingReadings = new Map();
+let watchStarting = false,
+  queuedReadings = [],
+  watchTimer;
 let page = "home",
   state,
   tab = null,
@@ -64,7 +69,8 @@ let group = "",
   committing = false;
 const ids = () => Array.from(selected);
 const pending = () => Model.pending(checked, ids(), packages);
-const visible = () => Model.filter(state.devices, query, group, status);
+const displayed = () => state.devices.map((d) => Model.observed(d, observations.get(d.ip), state.monitor));
+const visible = () => Model.filter(displayed(), query, group, status);
 const device = (ip) => state.devices.find((d) => d.ip === ip);
 const name = (ip) => device(ip)?.name || ip;
 const selectedList = () => state.devices.filter((d) => selected.has(d.ip));
@@ -84,8 +90,13 @@ const timeAgo = (t) =>
       : Date.now() / 1000 - t < 3600
         ? Math.floor((Date.now() / 1000 - t) / 60) + " 分钟前"
         : clock(t);
-const statusTag = (d) =>
-  `<span title="${d.source === "ping" ? "最近 Ping 回应" : "最近检测结果"}" class="pill ${d.online == null ? "neutral" : d.online ? "good" : "bad"}"><i class="dot"></i>${d.online == null ? "未检测" : d.online ? "可达" : "未响应"}</span>`;
+const statusTag = (d) => {
+  const hint =
+    d.statusHint ||
+    (d.source === "ping" ? "Ping 结果仅反映网络响应，不能判断 ADB 是否可用。" : "最近一次检测结果");
+  const color = { online: "good", offline: "bad", unknown: "neutral" }[Model.stateKey(d)];
+  return `<span title="${e(hint)}" class="pill ${color}"><i class="dot"></i>${e(Model.statusText(d))}</span>`;
+};
 const tile = (symbol, color = "blue", size = 20) => `<i class="tile ${color}">${icon(symbol, size)}</i>`;
 const empty = (title, hint, action = "") =>
   `<div class="empty"><img src="empty.svg" alt=""><h2>${e(title)}</h2><p>${e(hint)}</p>${action}</div>`;
@@ -133,6 +144,53 @@ function go(key) {
 function pickTargets(ips) {
   return `<div class="targets">${ips.map((ip) => `<div class="entry">${e(device(ip)?.name || "终端")}<span class="right path">${e(ip)}</span></div>`).join("")}</div>`;
 }
+function monitorButton() {
+  const m = state.monitor;
+  if (!m?.active)
+    return btn("monitorSetup", "自动刷新", "clock", "", !selected.size || !!state.job || state.demo);
+  return btn("stopMonitor", "停止刷新 · " + m.ips.length + " 台", "end", "watching");
+}
+function handleReading(message) {
+  if (watchStarting) {
+    queuedReadings.push(message);
+    return;
+  }
+  const session = state?.monitor;
+  if (!session?.active || message.generation !== session.generation || !session.ips.includes(message.ip))
+    return;
+  // Keep selection and list-wide commands on the same snapshot as the visible rows.
+  const previous = pendingReadings.get(message.ip) || observations.get(message.ip);
+  if (
+    !Number.isFinite(message.seen) ||
+    (previous?.generation === message.generation && previous.seen > message.seen)
+  )
+    return;
+  pendingReadings.set(message.ip, message);
+  if (watchTimer) return;
+  watchTimer = setTimeout(() => {
+    watchTimer = null;
+    const current = state.monitor;
+    for (const [ip, reading] of pendingReadings) {
+      if (current?.active && current.generation === reading.generation && current.ips.includes(ip))
+        observations.set(ip, reading);
+    }
+    pendingReadings.clear();
+    if (!current?.active) return;
+    // Keep selected rows visible if a fresh result no longer matches the status filter.
+    if (status && visible().filter((d) => selected.has(d.ip)).length !== selected.size) {
+      status = "";
+      if (page === "home") $("status").value = "";
+    }
+    if (page !== "home") return;
+    const scroll = $("deviceList").querySelector(".scroll")?.scrollTop;
+    const focus = document.activeElement?.dataset?.check;
+    $("stats").innerHTML = metrics(displayed());
+    paintDevices();
+    if (scroll && $("deviceList").querySelector(".scroll"))
+      $("deviceList").querySelector(".scroll").scrollTop = scroll;
+    if (focus) document.querySelector('[data-check="' + focus + '"]')?.focus({ preventScroll: true });
+  }, 200);
+}
 function chromeUI() {
   const item = (k) =>
     `<button title="${pages[k][1]}" data-action="go" data-arg="${k}" class="${k === page ? "chosen" : ""}">${icon(pages[k][0], 19)}<span>${pages[k][1]}</span>${k === "tasks" && state.job ? '<i class="count">1</i>' : ""}</button>`;
@@ -143,10 +201,10 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.1.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.2.0</small></div>`;
   const primary =
     page === "home"
-      ? btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
+      ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
       : page === "tasks"
         ? btn("reports", "历史报告", "clock", "", !!state.job) + btn("folder", "打开输出目录", "folder")
         : page === "settings"
@@ -157,7 +215,7 @@ function chromeUI() {
   const t = state.job;
   $("footer").innerHTML =
     `<span><i class="dot"></i>　${state.tools.adb ? "ADB 路径已设置" : "ADB 未配置"}</span><span>安装并发 ${state.settings.parallel} 台</span>
-  <span>屏幕会话 ${Object.keys(state.sessions).length}</span><div class="right"></div>
+  <span>屏幕会话 ${Object.keys(state.sessions).length}</span>${state.monitor?.active ? `<span class="watch-note">${state.job ? "自动刷新已暂停" : "刷新 " + state.monitor.ips.length + " 台 · 间隔 " + state.monitor.interval + " 秒"}</span>` : ""}<div class="right"></div>
   ${t ? btn("go", t.title + " · " + Object.values(t.rows).filter(isFinal).length + "/" + Object.keys(t.rows).length, "pulse", "link", false, "tasks") : state.history[0] ? btn("go", "上次任务 · " + state.history[0].title, "clock", "flat", false, "tasks") : "暂无运行任务"}`;
 }
 function render() {
@@ -170,21 +228,32 @@ function render() {
   if (page === "home") paintDevices();
   if (lastTop && root.querySelector(".scroll")) root.querySelector(".scroll").scrollTop = lastTop;
 }
-function home() {
-  const ds = state.devices;
-  const groups = [...new Set(ds.map((d) => d.group).filter(Boolean))];
-  if (!groups.includes(group)) group = "";
+function metrics(ds) {
   const metric = (label, value, symbol, color, filter) =>
     `<button class="metric" data-action="filter" data-arg="${filter}">${tile(symbol, color, 23)}<div><span>${label}</span><strong>${value}</strong></div></button>`;
-  return `<div class="metrics">${metric("全部设备", ds.length, "device", "blue", "")}${metric("最近可达", ds.filter((d) => d.online).length, "check", "good", "online")}${metric("未响应", ds.filter((d) => d.online === false).length, "warn", "bad", "offline")}${metric("尚未检测", ds.filter((d) => d.online == null).length, "clock", "purple", "unknown")}</div>
+  const count = (key) => ds.filter((d) => Model.stateKey(d) === key).length;
+  return (
+    metric("全部设备", ds.length, "device", "blue", "") +
+    metric("最近可达", count("online"), "check", "good", "online") +
+    metric("连接异常", count("offline"), "warn", "bad", "offline") +
+    metric("尚未检测", count("unknown"), "clock", "purple", "unknown")
+  );
+}
+function home() {
+  const ds = displayed();
+  const groups = [...new Set(ds.map((d) => d.group).filter(Boolean))];
+  if (!groups.includes(group)) group = "";
+  return `<div id="stats" class="metrics">${metrics(ds)}</div>
    <section class="box panel"><div class="filters"><h2>设备列表</h2>
     <label class="query">${icon("search")}<input id="query" type="search" value="${e(query)}" placeholder="搜索名称、IP、型号" aria-label="搜索设备"></label>
     <select id="group" aria-label="设备分组">${option("", group, "全部分组") + groups.map((g) => option(g, group)).join("")}</select>
-    <select id="status" aria-label="检测状态">${["", "online", "offline", "unknown"].map((k, i) => option(k, status, ["全部状态", "可达", "未响应", "未检测"][i])).join("")}</select>
-    <div class="right">${btn("testAll", "检测列表", "pulse", "", !!state.job || !ds.length)}</div>
+    <select id="status" aria-label="检测状态">${["", "online", "offline", "unknown"].map((k, i) => option(k, status, ["全部状态", "可达", "连接异常", "未检测"][i])).join("")}</select>
+    <div class="right">${btn("testAll", "Ping 列表", "pulse", "", !!state.job || !ds.length)}</div>
    </div><div id="deviceList" class="scroll stackDevices"></div><div id="selection" class="spread bottom"></div></section>`;
 }
 function paintDevices() {
+  const enableWatch = $("toolbar").querySelector('[data-action="monitorSetup"]');
+  if (enableWatch) enableWatch.disabled = !selected.size || !!state.job || state.demo;
   const ds = visible();
   const all = ds.length && ds.every((d) => selected.has(d.ip));
   const head = `<input type="checkbox" aria-label="全选当前列表" id="all" ${all ? "checked" : ""}>`;
@@ -236,8 +305,8 @@ function apk() {
     : "";
   return `<div class="split"><section class="box stack"><div class="spread"><h2>安装包</h2>${btn("chooseApk", "选择 APK", "plus", "primary", !!state.job)}</div>
     ${packages.length ? packages.map((p) => `<div class="entry">${tile("package")}<div class="wrap"><b>${e(p.name)}</b><p>${e(p.label || "版本名未知")}（${e(p.code)}）</p><small>${e(p.path)}</small></div></div>`).join("") : empty("尚未选择 APK", "支持多个独立安装包。同一包名一次只能选择一个版本。")}
-    <div class="note">安装并发 ${state.settings.parallel} 台。设备就绪后逐台核对版本，跳过已达标的设备，安装后再次读取版本。</div>
-    <div class="actions">${btn("check", "只查版本", "search", "", off)}${btn("pending", "安装待更新 (" + pending().length + ")", "", "primary", off || !pending().length)}${btn("install", "直接安装", "", "", off)}</div></section>
+    <div class="note">并发 ${state.settings.parallel} 台。自动检查连接、系统就绪状态和版本。待更新的包会检查可用空间，安装后回读版本。</div>
+    <div class="actions">${btn("check", "只查版本与空间", "search", "", off)}${btn("pending", "安装待更新 (" + pending().length + ")", "", "primary", off || !pending().length)}${btn("install", "直接安装", "", "", off)}</div></section>
     <div class="stack">${targetCard()}${recent}<section class="box"><h2>安装记录</h2><p>查看每台终端的处理阶段、回读版本和失败详情。</p>${btn("go", "查看任务中心", "task", "", false, "tasks")}</section></div></div>`;
 }
 const one = () => (selected.size === 1 ? ids()[0] : "");
@@ -302,6 +371,13 @@ function currentJob() {
   const list = state.job ? [state.job, ...state.history] : state.history;
   return list.find((j) => j.id === tab) || list[0];
 }
+function preflightLine(data) {
+  const info = Model.stageInfo(data);
+  return (
+    (info ? `<small class="package-progress">${e(info)}</small>` : "") +
+    (data.preflight ? `<small class="package-progress wrap">${e(data.preflight)}</small>` : "")
+  );
+}
 function refreshDetail() {
   const target = $("rowLog");
   if (!detailRef || !$("dialog").open || !target) return;
@@ -319,6 +395,7 @@ function refreshDetail() {
     .join("");
   target.innerHTML = `<div class="spread"><b>${e(job.title)}</b><span class="pill ${row.state === "fail" ? "bad" : "blue"}">${e(d.stage || stateText[row.state])}</span></div>
     ${job.action === "install" && d.installAttempts != null ? `<div class="note wrap">安装前　${e(d.beforeVersion || "未读取")}<br>回读结果　${e(d.afterVersion || (d.installAttempts ? "未回读" : "未提交"))}<br>安装尝试　${d.installAttempts} 次</div>` : d.version ? `<div class="note wrap">读取版本　${e(d.version)}</div>` : ""}
+    ${preflightLine(d)}
     <div class="spread"><b>过程记录</b><small>最近 40 条</small></div>
     <div class="timeline">${stages}</div>
     ${job.action === "logs" && row.state === "ok" && d.path ? btn("logPreview", "预览设备日志", "doc") : ""}`;
@@ -337,6 +414,7 @@ async function openReport(path) {
         (r) => `<div><div class="spread"><b class="path">${e(r.ip)}</b>
     <span class="pill ${report.failed.includes(r.ip) ? "bad" : "neutral"}">${e(r.result)}</span></div>
     <div class="wrap">${r.before ? "首次读取　" + e(r.before) + "<br>" : ""}${r.after ? "末次读取　" + e(r.after) : r.observed ? "读取版本　" + e(r.observed) : ""}</div>
+    ${preflightLine({ ...r, reconnects: Number(r.reconnects) || 0 })}
     <small class="wrap">${e(r.message)}</small></div>`,
       )
       .join("")}</div>` + btn("reports", "返回报告列表", "back"),
@@ -360,11 +438,12 @@ function tasks() {
   const failed = rows.filter(([, r]) => ["fail", "cancel"].includes(r.state));
   const ok = rows.filter(([, r]) => r.state === "ok").length;
   const skip = rows.filter(([, r]) => r.state === "skip").length;
-  return `<div class="taskgrid"><div class="history box">${list.map((j) => `<button class="${j === job ? "chosen" : ""}" data-action="tab" data-arg="${e(j.id)}"><b>${e(j.title)}</b> · ${Object.keys(j.rows).length} 台<small>${clock(j.start)} ${j.end ? "" : "进行中"}</small></button>`).join("")}</div>
+  return `<div class="taskgrid"><div class="history box">${list.map((j) => `<button class="${j === job ? "chosen" : ""}" data-action="tab" data-arg="${e(j.id)}"><b>${e(j.title)}</b> · ${Object.keys(j.rows).length} 台<small>${clock(j.start)} ${j.recovered ? "中断恢复" : j.end ? "" : "进行中"}</small></button>`).join("")}</div>
     <div class="box panel"><div class="progress"><div class="spread"><h2>${e(job.title)}　${count} / ${rows.length}</h2>
     <span>${!job.end ? btn("cancel", "停止任务", "end", "danger") : failed.length ? btn("failed", "选中未完成设备", "", "", false, job.id) : ""}</span></div>
     <progress max="${rows.length}" value="${count}"></progress>
     <div class="row"><span class="pill good">${job.action === "check" ? "待安装" : "成功"} ${ok}</span><span class="pill neutral">已达标 ${skip}</span><span class="pill bad">失败或停止 ${failed.length}</span></div>
+    ${job.recovered ? "<p>已恢复中断前的记录。待核实设备请先使用「只查版本与空间」，程序不会自动重装。</p>" : ""}
     ${job.target ? `<p class="wrap">${e(job.target)}</p>` : ""}</div>
     ${table(
       ["设备", "阶段", job.action === "install" ? "安装前 / 回读" : "读取版本", "用时", "详情"],
@@ -372,8 +451,8 @@ function tasks() {
         .map(
           ([ip, r]) => `<tr>
      <td class="path">${e(ip)}</td><td><span class="pill ${r.state === "ok" ? "good" : r.state === "fail" ? "bad" : "blue"}">${e(r.data.stage || stateText[r.state])}</span></td>
-     <td class="wrap">${job.action === "install" && r.data.beforeVersion ? e(r.data.beforeVersion) + "<br><b>" + e(r.data.afterVersion || (r.data.installAttempts ? "未回读" : "未提交")) + "</b>" : e(r.data.version || "—")}</td><td class="nowrap">${r.start ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
-     <td class="wrap">${e(r.message)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
+     <td class="wrap">${job.action === "install" && r.data.beforeVersion ? e(r.data.beforeVersion) + "<br><b>" + e(r.data.afterVersion || (r.data.installAttempts ? "未回读" : "未提交")) + "</b>" : e(r.data.version || "—")}</td><td class="nowrap">${r.start && r.data.stage !== "待核实" ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
+     <td class="wrap">${e(r.message)}${preflightLine(r.data)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
         )
         .join(""),
     )}
@@ -409,7 +488,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.1.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.2.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -522,14 +601,20 @@ function beginScreen(ip, mode) {
       `<p>${record ? "将无声录制设备画面并保存到本机。" : "在独立窗口显示设备画面，默认禁用远程控制。"}</p>
     ${record ? "" : '<label class="row"><input type="checkbox" id="control">允许鼠标与键盘操作这台设备</label>'}`,
     async () => {
-      state.sessions = await call("screen", {
-        mode,
-        ips: [ip],
-        confirmed: true,
-        control: !!$("control")?.checked,
-      });
-      if (!selected.has(ip)) selectOnly([ip]);
-      go("screen");
+      if (committing || state.job) throw Error("请等待当前操作完成。");
+      committing = true;
+      try {
+        state.sessions = await call("screen", {
+          mode,
+          ips: [ip],
+          confirmed: true,
+          control: !!$("control")?.checked,
+        });
+        if (!selected.has(ip)) selectOnly([ip]);
+        go("screen");
+      } finally {
+        committing = false;
+      }
     },
     record ? "开始录屏" : "打开投屏",
   );
@@ -551,6 +636,10 @@ async function start(action, ips, params) {
   }
 }
 function closeRequest() {
+  if (committing || watchStarting) {
+    showError(new Error("操作正在启动，请稍后再关闭窗口。"));
+    return;
+  }
   if (state.job || Object.keys(state.sessions).length) {
     modal(
       "还有任务或屏幕会话正在运行",
@@ -589,6 +678,41 @@ async function act(action, arg, button) {
     return;
   }
   if (action === "add") return addDialog();
+  if (action === "monitorSetup") {
+    const ips = ids();
+    if (!ips.length) throw Error("请先勾选设备。");
+    return modal(
+      "自动刷新 ADB 状态 · " + ips.length + " 台",
+      `<p>只检查以下设备，后续调整勾选不会更改刷新名单。任务运行时暂停，完成后继续。关闭程序后自动停止。</p>
+       ${pickTargets(ips)}
+       <label class="label">每轮完成后等待<select id="watchInterval">${[30, 60, 120].map((v) => option(v, 60, v + " 秒")).join("")}</select></label>
+       <p>将尝试连接指定设备并检查 ADB 状态，不读取画面、不写入设备。未授权时请在设备端确认。</p>`,
+      async () => {
+        watchStarting = true;
+        try {
+          const interval = Number($("watchInterval").value);
+          state.monitor = await call("startMonitor", { ips, interval, confirmed: true });
+          observations.clear();
+          render();
+        } finally {
+          watchStarting = false;
+          queuedReadings.splice(0).forEach(handleReading);
+        }
+      },
+      "开始刷新",
+    );
+  }
+  if (action === "stopMonitor") {
+    state.monitor = await call("stopMonitor");
+    clearTimeout(watchTimer);
+    watchTimer = null;
+    pendingReadings.clear();
+    observations.clear();
+    if (status && visible().filter((d) => selected.has(d.ip)).length !== selected.size) status = "";
+    render();
+    toast("自动刷新已停止，列表显示最近一次手动检测结果");
+    return;
+  }
   if (action === "import") {
     const [path] = await call("pick", { kind: "list" });
     if (path) addDialog(await call("readList", { path }));
@@ -744,6 +868,10 @@ async function act(action, arg, button) {
       return go("home");
     }
     if (arg !== lastRequest?.id) throw Error("当前任务已变化。");
+    if (j.action === "check") {
+      resetFilters();
+      selectOnly(ips);
+    }
     return lastRequest.packages ? deploy(j.action, ips, lastRequest.packages) : approve(j.action, ips);
   }
   if (action === "cancel") {
@@ -822,6 +950,7 @@ function onMessage({ data: m }) {
     return;
   }
   if (m.event === "closing") return closeRequest();
+  if (m.event === "monitor") return handleReading(m);
   if (m.event === "progress" && state.job?.id === m.jobId) {
     state.job.rows[m.ip] = m.row;
     for (const k of ["apps", "files"]) {
@@ -833,6 +962,7 @@ function onMessage({ data: m }) {
     const j = m.job;
     state.history = [j, ...state.history].slice(0, 30);
     state.devices = m.devices;
+    if (m.monitor) state.monitor = m.monitor;
     const shown = new Set(visible().map((d) => d.ip));
     if (ids().some((ip) => !shown.has(ip))) resetFilters();
     state.job = null;
@@ -922,6 +1052,7 @@ call("init")
   .then((result) => {
     state = result;
     render();
+    if (state.startupWarning) toast(state.startupWarning, true);
     document.body.dataset.ready = "true";
   })
   .catch((err) => {

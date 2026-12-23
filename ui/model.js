@@ -5,11 +5,51 @@ const Model = {
       /[<>&"']/g,
       (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;", "'": "&#39;" })[c],
     ),
+  observed(device, entry, monitor) {
+    if (
+      !monitor?.active ||
+      !entry ||
+      monitor.generation !== entry.generation ||
+      entry.ip !== device.ip ||
+      !monitor.ips.includes(device.ip) ||
+      entry.seen < (device.seen || 0)
+    )
+      return device;
+    return {
+      ...device,
+      source: "monitor",
+      adbStatus: entry.status,
+      statusHint: entry.message,
+      online: entry.online,
+      seen: entry.seen,
+    };
+  },
+  statusText(d) {
+    if (d.adbStatus)
+      return (
+        { online: "ADB 在线", offline: "ADB 未连接", unauthorized: "未授权", error: "检查异常" }[
+          d.adbStatus
+        ] || "待确认"
+      );
+    if (d.online == null) return "未检测";
+    if (d.source === "ping") return d.online ? "Ping 可达" : "Ping 未响应";
+    return d.online ? "可达" : "未响应";
+  },
+  stateKey(d) {
+    if (d.adbStatus) return d.adbStatus === "online" ? "online" : "offline";
+    return d.online == null ? "unknown" : d.online ? "online" : "offline";
+  },
+  stageInfo(d) {
+    const parts = [];
+    if (d.packageIndex && d.packageTotal) parts.push("第 " + d.packageIndex + "/" + d.packageTotal + " 个包");
+    if (d.reconnects) parts.push("重连 " + d.reconnects + " 次");
+    return parts.join(" · ");
+  },
   filter: (rows, query, group, status) =>
     rows.filter(
       (d) =>
         (!group || d.group === group) &&
-        (!status || (d.online == null ? "unknown" : d.online ? "online" : "offline") === status) &&
+        (!status || Model.stateKey(d) === status) &&
         [d.ip, d.name, d.model, d.group].join(" ").toLowerCase().includes(query.trim().toLowerCase()),
     ),
   signature: (ips, packages) => JSON.stringify([[...ips].sort(), packages.map((p) => p.stamp)]),

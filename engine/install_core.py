@@ -64,6 +64,25 @@ def _file_identity(path):
     return item.st_size, item.st_mtime_ns, item.st_ino
 
 
+_DF = ["shell", "df", "-k", "/data"]
+
+
+def _available_kib(text):
+    # Only trust the numeric /data row. Android may wrap the device name.
+    units = re.search(r"(?im)^filesystem[ \t]+(\S+)", text)
+    if units and units[1].lower() not in ("1k-blocks", "1024-blocks", "kbytes"):
+        return None
+    rows = re.findall(
+        r"(?m)^(?:\S+[ \t]+)?[ \t]*([0-9]{1,18})[ \t]+([0-9]{1,18})"
+        r"[ \t]+([0-9]{1,18})[ \t]+[0-9]{1,3}%[ \t]+/data/?[ \t]*\r?$",
+        text,
+    )
+    if len(rows) != 1:
+        return None
+    total, used, free = map(int, rows[0])
+    return free if total and used + free <= total else None
+
+
 def _numeric_release(label):
     # Some vendors reuse versionCode. Only plain dotted numbers have a
     # predictable order. Equivalent spellings do not prove an upgrade.
@@ -83,6 +102,17 @@ def _transport(text):
         r"cannot connect|cannot find service: package",
         text,
         re.I,
+    )
+
+
+def _install_retryable(text):
+    # A write requires an explicit ADB failure before delivery. The broader
+    # transport hints used by read-only probes can also occur in APK paths.
+    return re.search(
+        r"(?:^|: )[ \t]*(?:device (?:offline|(?:'[^'\r\n]+' )?not found)|"
+        r"transport not found|no devices(?:/emulators)? found|cannot find service: package)\s*$",
+        text,
+        re.I | re.M,
     )
 
 
@@ -121,6 +151,7 @@ class Installation:
                 (args[:1] == ["connect"] and len(args) == 2)
                 or action == ["get-state"]
                 or action == ["shell", "getprop", "sys.boot_completed"]
+                or action == _DF
                 or (
                     len(action) == 4
                     and action[:3] in (["shell", "pm", "path"], ["shell", "dumpsys", "package"])
@@ -206,7 +237,10 @@ class Installation:
     def wait_ready(self, ip):
         budget = self.ready_timeout
         last = ""
+        details = self.details.setdefault(ip, {})
         while budget > 0:
+            self.check()
+            details["reconnects"] = details.get("reconnects", -1) + 1
             started = time.monotonic()
             try:
                 self.ready(ip, started + budget)
@@ -241,10 +275,34 @@ class Installation:
                 yield self.interval
                 yield from self.wait_ready(ip)
 
-    def process_package(self, ip, package):
+    def check_space(self, ip, size, record_space):
+        """A lower bound only. Android also needs room for extraction and updates."""
+        self.stage(ip, "安装预检", "检查 /data 可用空间")
+        rc, text = self.command(["-s", ip + ":5555", *_DF], 10)
+        self.check()
+        text = _adb_message(text)
+        _auth(text)
+        # An unsupported device-side df can also return 255 with a diagnostic.
+        if rc == -1 or (rc == 255 and not text) or _transport(text):
+            raise _Retry(_summary(text) or f"ADB 返回 {rc}")
+        available = _available_kib(text) if not rc else None
+        needed = (size + 1023) // 1024
+        if available is None:
+            message = "可用空间未知，设备未返回可识别的 /data 容量，将由 Android 在安装时判断。"
+        else:
+            message = f"/data 可用 {available:,} KiB，APK 至少需要 {needed:,} KiB。"
+            if available < needed:
+                message = "设备存储空间不足。" + message
+                record_space(message, issue=True)
+                raise _Failure(message)
+        record_space(message, issue=available is None)
+        self.stage(ip, "安装预检", message)
+
+    def process_package(self, ip, package, record_space):
         path, name, code, label = package
         target = "%s %s (%d)" % (name, label, code)
         submitted = 0
+        preflight_retries = 0
         settling = 0
         verify_only = False
         problem = ""
@@ -288,9 +346,6 @@ class Installation:
                     self.emit(
                         "log", ip, "版本码同为 %d，按版本名升级 %s → %s。" % (code, current[1], label)
                     )
-            if self.check_only:
-                self.emit("log", ip, "待安装 " + target)
-                return 1
             if verify_only:
                 raise _Failure(
                     "安装后版本核验未通过，目标 %s，读到 %s。请复核，未重复安装。%s"
@@ -298,6 +353,22 @@ class Installation:
                 )
             if submitted >= 4:
                 raise _Failure("安装重试 3 次仍失败 " + problem)
+            if path in self.files:
+                try:
+                    self.check_space(ip, self.files[path][0], record_space)
+                except _Retry as err:
+                    reason = "安装预检连接中断 " + str(err)
+                    if preflight_retries >= 3:
+                        record_space(reason, issue=True)
+                        raise _Failure("预检重连 3 次后仍失败。" + reason)
+                    preflight_retries += 1
+                    self.stage(ip, "等待重连", reason + "，重连后重新核对版本。")
+                    yield self.interval
+                    yield from self.wait_ready(ip)
+                    continue
+            if self.check_only:
+                self.emit("log", ip, "待安装 " + target)
+                return 1
             submitted += 1
             settling = 0
             self.stage(
@@ -310,6 +381,7 @@ class Installation:
                 self.on_submit(ip, name)
             rc, text = self.command(["-s", ip + ":5555", "install", "-r", path], 600)
             self.check()
+            text = _adb_message(text.replace(str(path), "<APK>"))
             _auth(text)
             error = _install_error(text)
             if error:
@@ -332,7 +404,7 @@ class Installation:
                 )
             ):
                 verify_only = True
-            elif not _transport(text):
+            elif not rc or not _install_retryable(text):
                 raise _Failure("安装未成功 " + problem)
             self.emit("log", ip, "安装连接中断，将先核验版本 " + problem)
             yield self.interval
@@ -344,10 +416,25 @@ class Installation:
         changed = 0
         errors = []
         total = len(packages)
+        reports = {}
+        self.details[ip]["preflight"] = ""
+
+        def record_space(message, *, issue):
+            if total > 1:
+                name = package[1]
+                reports[name] = (issue, f"{name} {message}")
+                # The recovery journal keeps only the first 1024 characters.
+                ordered = sorted(reports.values(), key=lambda item: not item[0])
+                message = "；".join(text for _, text in ordered)
+            self.details[ip]["preflight"] = message
+
         for index, package in enumerate(packages):
-            self.stage(ip, "读取版本", "检查 %d/%d %s" % (index + 1, total, package[1]), attempt=0)
+            self.stage(
+                ip, "读取版本", "检查 %d/%d %s" % (index + 1, total, package[1]),
+                attempt=0, packageIndex=index + 1, packageTotal=total,
+            )
             try:
-                changed += yield from self.process_package(ip, package)
+                changed += yield from self.process_package(ip, package, record_space)
             except (_Failure, OSError) as err:
                 detail = "%s  %s" % (package[1], err)
                 if not self.check_only:

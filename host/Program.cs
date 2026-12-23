@@ -88,7 +88,7 @@ sealed class Desktop : Form
     {
         this.demo = demo;
         this.capture = capture;
-        Text = "DroidQuay 1.1.0" + (demo ? " · 演示" : "");
+        Text = "DroidQuay 1.2.0" + (demo ? " · 演示" : "");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(246, 248, 252);
         Controls.Add(web);

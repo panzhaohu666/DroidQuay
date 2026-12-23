@@ -12,7 +12,8 @@ from .operations import _ops_targets
 
 _MAX_SIZE = 8 * 1024 * 1024
 _V1 = ("任务", "开始时间", "IP", "结果", "目标", "读取版本", "耗时(秒)", "详情")
-_CURRENT = _V1 + ("安装前版本", "安装后回读版本", "安装尝试次数", "失败详情")
+_V11 = _V1 + ("安装前版本", "安装后回读版本", "安装尝试次数", "失败详情")
+_CURRENT = _V11 + ("安装预检", "重连次数")
 _BATCH = (
     "开始时间",
     "任务",
@@ -52,7 +53,7 @@ def _local(value):
 def _parse(text, path):
     reader = csv.reader(io.StringIO(text, newline=""), strict=True)
     header = tuple(next(reader, ()))
-    if header not in (_V1, _CURRENT, _BATCH):
+    if header not in (_V1, _V11, _CURRENT, _BATCH):
         raise ValueError("无法识别 CSV 表头，请选择本工具导出的原始报告。")
     rows, failed, seen = [], [], set()
     for values in reader:
@@ -91,6 +92,8 @@ def _parse(text, path):
                 before=row.get("安装前版本", row.get("首次读取版本", "")),
                 after=row.get("安装后回读版本", row.get("末次读取版本", "")),
                 observed=row.get("读取版本", ""),
+                preflight=row.get("安装预检", ""),
+                reconnects=row.get("重连次数", ""),
                 message=row.get("失败详情") or row["详情"],
             )
         )

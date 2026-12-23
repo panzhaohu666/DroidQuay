@@ -736,6 +736,18 @@ dialog:has(#rowLog) {
   font-family: Consolas, monospace;
   overflow-wrap: anywhere;
 }
+.package-progress {
+  display: block;
+  margin-top: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.watch-note {
+  color: var(--accent);
+}
+button.watching {
+  color: var(--accent);
+  background: var(--blue);
+}
 .taskgrid {
   display: grid;
   grid-template-columns: 247px minmax(0, 1fr);
