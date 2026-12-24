@@ -16,6 +16,7 @@ const paths = {
   warn: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v6 M12 16.5h.1",
   play: "M6 4l13 8-13 8z",
   end: "M5 5h14v14H5z",
+  trash: "M3 6h18 M9 6V3h6v3 M5 6l1 15h12l1-15 M10 10v7 M14 10v7",
   upload: "M3 15v5h18v-5 M12 15V3 M7 8l5-5 5 5",
   down: "M3 15v5h18v-5 M12 3v12 M7 10l5 5 5-5",
   edit: "M3 21l4.5-1 13-13-3.5-3.5-13 13z M14 6.5l3.5 3.5",

@@ -183,12 +183,13 @@ class Inventory(unittest.TestCase):
                 self.ask(dict(cmd="run", action=action, ips=[A, B], confirmed=True))
         with self.assertRaises(ValueError):
             self.ask(dict(cmd="run", action="apps", ips=[A, "192.0.2.87"]))
-        for action in ("launch", "stopApp"):
+        for action in ("launch", "stopApp", "uninstall"):
             with self.assertRaises(ValueError):
                 self.ask(dict(cmd="run", action=action, ips=[A, B], package="org.example.app"))
+            with self.assertRaises(ValueError):
+                self.ask(
+                    dict(
+                        cmd="run", action=action, ips=[A], confirmed=True, package="org.example.app"
+                    )
+                )
         self.assertFalse(self.calls)
-        self.responses[A, LIST] = (1, "Error: Unknown option: --show-versioncode")
-        for action in ("launch", "stopApp"):
-            event = self.run_batch([A], action, confirmed=True, package="org.example.app")[A]
-            self.assertEqual(event["row"]["state"], "fail")
-        self.assertEqual(self.calls, [(A, LIST), (A, LIST)])

@@ -71,6 +71,50 @@ const Model = {
       return list.map(({ name, version }) => ({ ip, status: "installed", name, version }));
     });
   },
+  appPreview(job, request, ips, target) {
+    if (
+      job.action !== "appPlan" ||
+      job.interrupted ||
+      request?.action !== "appPlan" ||
+      !job.id ||
+      job.id !== request.id ||
+      !Number.isFinite(job.end) ||
+      !["launch", "stopApp", "uninstall"].includes(job.operation) ||
+      job.operation !== request.operation ||
+      !target ||
+      job.target !== target ||
+      target !== request.package ||
+      this.signature(ips, []) !== this.signature(request.ips, []) ||
+      this.signature(ips, []) !== this.signature(Object.keys(job.rows), [])
+    )
+      return null;
+    const eligible = [],
+      excluded = [];
+    // Keep longVersionCode exact and reject Android's special user and version values.
+    const valid = (s, max) => typeof s === "string" && /^(0|[1-9]\d{0,18})$/.test(s) && BigInt(s) <= max;
+    for (const ip of ips) {
+      const { state, message, data } = job.rows[ip];
+      if (state === "cancel") return null;
+      if (state === "ok" && valid(data?.userId, 2147483647n) && valid(data?.versionCode, 9223372036854775807n))
+        eligible.push({ ip, userId: data.userId, versionCode: data.versionCode });
+      else
+        excluded.push({ ip, reason: (state === "fail" && message) || "无法核实当前用户和版本码" });
+    }
+    return { operation: job.operation, planId: job.id, target, expires: job.end + 300, eligible, excluded };
+  },
+  appSubmission(preview, confirmPackage, now = Date.now() / 1000) {
+    const { operation, planId, target, expires, eligible } = preview;
+    if (!eligible.length || now >= expires || (operation === "uninstall" && confirmPackage !== target))
+      return null;
+    return {
+      action: operation,
+      planId,
+      package: target,
+      confirmed: true,
+      ips: eligible.map((row) => row.ip),
+      ...(operation === "uninstall" ? { confirmPackage } : {}),
+    };
+  },
   matches(checked, ips, packages) {
     return (
       checked?.job.end &&

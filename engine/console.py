@@ -11,6 +11,7 @@ import uuid
 from pathlib import Path
 
 from . import archives, jobs, extras
+from .app_actions import WRITES, validate_package, validate_plan
 from .batch_log import _report_row
 from .media import Sessions
 from .monitor import Monitor
@@ -27,18 +28,19 @@ NAMES = {
     "install": "安装应用",
     "reboot": "重启设备",
     "apps": "读取应用",
-    "launch": "启动应用",
-    "stopApp": "停止应用",
+    "appPlan": "应用预检",
+    "launch": "批量启动",
+    "stopApp": "批量停止",
+    "uninstall": "批量卸载",
     "files": "浏览目录",
     "pull": "下载文件",
     "push": "上传文件",
 }
-EXTRA = {"apps", "launch", "stopApp", "files", "pull", "push"}
+EXTRA = {"apps", "appPlan", *WRITES, "files", "pull", "push"}
 CONFIRM = {
     "install",
     "reboot",
-    "launch",
-    "stopApp",
+    *WRITES,
     "push",
     "pull",
     "logs",
@@ -76,6 +78,7 @@ class Console:
         self.job = None
         self.thread = None
         self.packages = []
+        self.app_plan = None
         self.views = {}
         self.journal = InstallJournal(self.db.root)
         self.journal_warning = ""
@@ -122,6 +125,45 @@ class Console:
     def handle(self, req):
         with self.lock:
             return self._handle(req)
+
+    def _remember_plan(self, job, adb):
+        # Only this process can issue a plan. History and imported reports cannot.
+        rows = job["rows"]
+        if job.get("interrupted") or self.cancel.is_set() or any(
+            row["state"] not in ("ok", "fail") for row in rows.values()
+        ):
+            job["interrupted"] = True
+            return
+        expected = {
+            ip: {key: row["data"].get(key) for key in ("userId", "versionCode")}
+            for ip, row in rows.items()
+            if row["state"] == "ok"
+        }
+        if expected:
+            self.app_plan = dict(
+                id=job["id"],
+                operation=job["operation"],
+                package=job["target"],
+                adb=adb,
+                expected=expected,
+                expires=time.monotonic() + 300,
+            )
+
+    @staticmethod
+    def _approved_targets(plan, req, ips, adb):
+        if (
+            not plan
+            or time.monotonic() >= plan["expires"]
+            or plan["id"] != req.get("planId")
+            or plan["operation"] != req["action"]
+            or plan["package"] != req["package"]
+            or plan["adb"] != adb
+            or ips != req["ips"]
+        ):
+            raise ValueError("应用预检已失效或与本次操作不符，请重新预检。")
+        if req["action"] == "uninstall" and req.get("confirmPackage") != plan["package"]:
+            raise ValueError("请完整输入目标包名并重新确认卸载。")
+        return validate_plan(ips, plan["expected"])
 
     def _log_preview(self, req):
         # Resolve an actual completed capture. The UI never supplies a file path.
@@ -187,6 +229,7 @@ class Console:
         if cmd == "logPreview":
             return self._log_preview(req)
         if cmd == "cancel":
+            self.app_plan = None
             self.cancel.set()
             return True
         if cmd == "stopAll":
@@ -209,6 +252,8 @@ class Console:
             ).decode("ascii")
         if self.job is not None:
             raise ValueError("请先等待本批任务完成，或在任务中心停止任务。")
+        if cmd in ("settings", "add", "edit", "remove", "group", "screen"):
+            self.app_plan = None
         if cmd == "startMonitor":
             if req.get("confirmed") is not True:
                 raise ValueError("请先确认自动刷新的设备清单。")
@@ -281,13 +326,15 @@ class Console:
         if cmd != "run" or req.get("action") not in NAMES:
             raise ValueError("不支持的操作。")
         action = req["action"]
+        # Consume before dispatch, even on a rejected or failed submission.
+        plan, self.app_plan = self.app_plan, None
         ips = self.targets(req)
         if action in CONFIRM and req.get("confirmed") is not True:
             raise ValueError("请先核对本次操作和设备名单。")
         if action in {"files", "pull"} and len(ips) != 1:
             raise ValueError("请只选一台设备。")
         if (
-            action in {"install", "reboot", "stopApp"}
+            action in {"install", "reboot", "stopApp", "uninstall"}
             and set(ips) & self.screens.snapshot().keys()
         ):
             raise ValueError("请先结束目标设备的投屏或录屏。")
@@ -298,7 +345,7 @@ class Console:
             if not self.packages or self.packages != req.get("packages"):
                 raise ValueError("请重新选择 APK 并核对目标版本。")
             options["packages"] = self.packages
-        for key in ("package", "remote", "local"):
+        for key in ("remote", "local"):
             if key in req:
                 options[key] = req[key]
         now = time.time()
@@ -307,6 +354,14 @@ class Console:
             p["name"] + " " + (p["label"] or str(p["code"]))
             for p in options.get("packages", [])
         )
+        if action == "appPlan" or action in WRITES:
+            target = options["package"] = validate_package(req.get("package"))
+            if action == "appPlan":
+                if req.get("operation") not in WRITES:
+                    raise ValueError("请指定要预检的第三方应用操作。")
+                title = NAMES[req["operation"]] + "预检"
+            else:
+                options["expected"] = self._approved_targets(plan, req, ips, options["adb"])
         job = dict(
             id=uuid.uuid4().hex[:12],
             title=title,
@@ -315,6 +370,8 @@ class Console:
             target=target,
             rows={i: dict(state="queued", message="排队中", data={}) for i in ips},
         )
+        if action == "appPlan":
+            job["operation"] = req["operation"]
         snapshot = copy.deepcopy(job)
         if action == "install":
             try:
@@ -396,7 +453,7 @@ class Console:
             )
 
     def execute(self, action, ips, options):
-        error = "未收到设备结果，请核实。"
+        error = None
         try:
             runner = extras.run_extra if action in EXTRA else jobs.run
             runner(action, ips, options, self.emit, self.cancel)
@@ -404,9 +461,15 @@ class Console:
             error = f"{type(exc).__name__} · {exc}"
         with self.lock:
             job = self.job
+            if action == "appPlan":
+                # Check before synthesizing missing results. Only explicit per-device
+                # failures can be excluded from an otherwise complete review.
+                if error:
+                    job["interrupted"] = True
+                self._remember_plan(job, options["adb"])
             for ip in ips:
                 if job["rows"][ip]["state"] not in FINAL:
-                    self.emit(ip, "fail", error, {})
+                    self.emit(ip, "fail", error or "未收到设备结果，请核实。", {})
             job["end"] = time.time()
             self.db.history = [job] + self.db.history[:29]
             warnings = []
@@ -493,7 +556,7 @@ class Console:
                             ip,
                             labels[row["state"]],
                             job["target"],
-                            row["data"].get("version", ""),
+                            row["data"].get("version", row["data"].get("versionCode", "")),
                             round(row["end"] - row["start"], 2),
                             row["message"],
                             row["data"].get("beforeVersion", ""),

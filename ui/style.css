@@ -803,6 +803,9 @@ progress {
   flex-wrap: wrap;
   gap: 8px;
 }
+.app-head + .panel {
+  min-height: 230px;
+}
 .app-head .tabbar {
   background: var(--card);
   border: 1px solid var(--line);
@@ -832,6 +835,34 @@ progress {
 }
 .app-controls {
   padding: 13px 17px;
+}
+.app-controls input {
+  flex-basis: 215px;
+}
+dialog:has(.app-preview) {
+  width: min(610px, 93vw);
+}
+.app-preview {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.app-preview .targets {
+  max-height: clamp(100px, 30vh, 280px);
+}
+.app-preview .entry {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  font-size: 13px;
+}
+.app-preview .entry > span {
+  text-align: right;
+}
+.app-preview .entry:not(:has(.error)) > span {
+  color: var(--green);
+}
+dialog:has(.app-preview) .error:empty {
+  display: none;
 }
 #deviceMenu:not([hidden]) {
   position: fixed;

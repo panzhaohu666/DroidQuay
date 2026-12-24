@@ -10,11 +10,11 @@ import tempfile
 import time
 import uuid
 
+from .app_actions import WRITES, run_app_action, third_party, validate_package, validate_plan
 from .install_core import Installation, _Failure, _Stopped, _adb_message, _summary
 from .operations import _ops_targets
 
 
-_PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 _NO_VERSION_FLAG = re.compile(
     r"(?:Error:\s*)?(?:unknown|unsupported|unrecognized) option:?\s+--show-versioncode", re.I
 )
@@ -101,45 +101,15 @@ def _operation(service, ip, action, options):
             raise _Failure(_summary(output) or f"设备命令返回 {rc}，请检查路径和设备权限。")
         return output
 
-    if action in ("apps", "launch", "stopApp"):
+    if action == "appPlan" or action in WRITES:
+        return run_app_action(service, ip, action, options)
+    if action == "apps":
         text = shell("pm", "list", "packages", "-3", "--show-versioncode", "--user", "current")
-        packages = {}
-        for row in text.splitlines():
-            result = re.fullmatch(r"package:([^\s]+)(?:\s+versionCode:(\d+))?", row)
-            if not result or not _PACKAGE.fullmatch(result[1]):
-                raise _Failure("无法识别第三方应用列表，请确认系统支持版本码查询。")
-            name, code = result[1], result[2] or ""
-            if action == "apps" and name in packages and packages[name] != code:
-                raise _Failure("同一包名的版本码不一致，请重新读取第三方应用列表。")
-            packages[name] = code
-        if action == "apps":
-            apps = [dict(name=name, version=packages[name]) for name in sorted(packages)]
-            unknown = sum(not code for code in packages.values())
-            note = f"，其中 {unknown} 个版本码未知" if unknown else ""
-            return f"读取到 {len(apps)} 个第三方应用{note}。", {"apps": apps}
-        name = options["package"]
-        if name not in packages:
-            raise _Failure("设备的第三方应用列表中没有此包名。")
-        if action == "launch":
-            info = shell(
-                "am",
-                "start",
-                "--user",
-                "current",
-                "-W",
-                "-a",
-                "android.intent.action.MAIN",
-                "-c",
-                "android.intent.category.LAUNCHER",
-                "-p",
-                name,
-                timeout=35,
-            )
-            if not re.search(r"(?im)^Status:\s*ok\s*$", info):
-                raise _Failure("未确认应用启动。" + _summary(info))
-            return f"系统确认已启动 {name}。", {}
-        shell("am", "force-stop", "--user", "current", name)
-        return f"已发送停止应用请求 {name}。", {}
+        packages = third_party(text)
+        apps = [dict(name=name, version=packages[name]) for name in sorted(packages)]
+        unknown = sum(not code for code in packages.values())
+        note = f"，其中 {unknown} 个版本码未知" if unknown else ""
+        return f"读取到 {len(apps)} 个第三方应用{note}。", {"apps": apps}
 
     remote = options["remote"]
     q = shlex.quote(remote)
@@ -205,15 +175,17 @@ def _operation(service, ip, action, options):
 
 def run_extra(action, ips, options, emit, cancel):
     """Validate the entire request before dispatching any per-device work."""
-    if action not in ("apps", "launch", "stopApp", "files", "push", "pull"):
+    if action not in ("apps", "appPlan", *WRITES, "files", "push", "pull"):
         raise ValueError("不支持的操作。")
     targets = _ops_targets(ips)
     opts = dict(options)
     adb = Path(opts.get("adb", ""))
     if not adb.is_absolute() or adb.name.lower() != "adb.exe" or not adb.is_file():
         raise ValueError("请在设置中选择 adb.exe。")
-    if action in ("launch", "stopApp") and not _PACKAGE.fullmatch(opts.get("package", "")):
-        raise ValueError("请先选择第三方应用。")
+    if action == "appPlan" or action in WRITES:
+        validate_package(opts.get("package"))
+    if action in WRITES:
+        opts["expected"] = validate_plan(targets, opts.get("expected"))
     if action in ("files", "push", "pull"):
         path = _shared(opts.get("remote", "/sdcard/" if action == "files" else ""))
         if action == "push":
@@ -246,8 +218,11 @@ def run_extra(action, ips, options, emit, cancel):
             service.check()
             msg, data = _operation(service, ip, action, opts)
             emit(ip, "ok", msg, data)
-        except _Stopped:
-            emit(ip, "cancel", "已停止。已提交的操作或部分上传文件请在终端核实。", {})
+        except _Stopped as exc:
+            message = "已停止。已提交的操作或部分上传文件请在终端核实。"
+            if action == "appPlan" or action in WRITES:
+                message = str(exc) or "已停止，未提交应用操作。"
+            emit(ip, "cancel", message, {})
         except (_Failure, OSError, ValueError) as exc:
             emit(ip, "fail", str(exc), {})
 

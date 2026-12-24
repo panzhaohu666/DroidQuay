@@ -17,6 +17,7 @@ class ExtraTests(unittest.TestCase):
         self.ip = "192.0.2.19"
         self.events = []
         self.cancel = threading.Event()
+        self.expected = {self.ip: {"userId": "10", "versionCode": "37"}}
         self.enterContext(patch.object(extras.Installation, "wait_ready", return_value=()))
         self.command = self.enterContext(patch.object(extras.Installation, "command"))
         self.transfer = self.enterContext(patch.object(extras, "_stream"))
@@ -80,23 +81,44 @@ class ExtraTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.job("stopApp", package="org.example.app;id")
         self.command.assert_not_called()
-        self.command.return_value = 0, "package:org.example.other"
-        self.assertEqual(self.job("stopApp", package="org.example.app")[1], "fail")
-        self.assertEqual(self.command.call_count, 1)
+        self.command.side_effect = [(0, "10"), (0, "package:org.example.other versionCode:37")]
+        event = self.job("stopApp", package="org.example.app", expected=self.expected)
+        self.assertEqual(event[1], "fail")
+        self.assertEqual(self.command.call_count, 2)
 
     def test_positive_launch_and_stop(self):
         package = "org.example.app"
+        check = [(0, "10"), (0, "package:org.example.app versionCode:37"), (0, "10")]
         self.command.side_effect = [
-            (0, "package:" + package),
-            (0, "Status: ok"),
-            (0, "package:" + package),
+            *check,
+            (0, "Status: ok\nActivity: org.example.app/.Main"),
+            *check,
             (0, ""),
+            (0, "Package [org.example.app] (abc):\n  User 10: installed=true stopped=true"),
         ]
-        self.assertEqual(self.job("launch", package=package)[1], "ok")
-        self.assertIn("start", self.command.call_args.args[0])
-        self.assertEqual(self.job("stopApp", package=package)[1], "ok")
-        self.assertIn("force-stop", self.command.call_args.args[0])
-        self.assertEqual(self.command.call_args.args[0][-3:], ["--user", "current", package])
+        self.assertEqual(self.job("launch", package=package, expected=self.expected)[1], "ok")
+        self.assertEqual(
+            self.command.call_args.args[0][3:],
+            [
+                "am",
+                "start",
+                "--user",
+                "10",
+                "-W",
+                "-a",
+                "android.intent.action.MAIN",
+                "-c",
+                "android.intent.category.LAUNCHER",
+                "-p",
+                package,
+            ],
+        )
+        self.assertEqual(self.job("stopApp", package=package, expected=self.expected)[1], "ok")
+        self.assertEqual(
+            self.command.call_args_list[-2].args[0][3:],
+            ["am", "force-stop", "--user", "10", package],
+        )
+        self.assertEqual(self.command.call_args.args[0][3:], ["dumpsys", "package", package])
 
     def test_root_without_trailing_slash(self):
         self.command.return_value = 0, ""
@@ -111,10 +133,15 @@ class ExtraTests(unittest.TestCase):
 
     def test_error_even_with_zero_exit(self):
         self.command.side_effect = [
-            (0, "package:org.example.demo"),
+            (0, "10"),
+            (0, "package:org.example.demo versionCode:37"),
+            (0, "10"),
             (0, "Error: activity not found"),
         ]
-        self.assertEqual(self.job("launch", package="org.example.demo")[1], "fail")
+        self.assertEqual(
+            self.job("launch", package="org.example.demo", expected=self.expected)[1], "fail"
+        )
+        self.assertIn("start", self.command.call_args.args[0])
 
     def test_list_excludes_non_public_and_malformed_entries(self):
         self.command.side_effect = [

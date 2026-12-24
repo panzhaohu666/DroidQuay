@@ -21,7 +21,7 @@ function call(cmd, args = {}, files = null) {
 const pages = {
   home: ["device", "设备总览", "管理终端、查看最近检测结果并执行批量操作"],
   apk: ["package", "应用部署", "核对安装包版本，按设备查看安装结果"],
-  apps: ["grid", "应用管理", "查看第三方应用清单，按目标 APK 对比设备版本"],
+  apps: ["grid", "应用管理", "查询和管理第三方应用，按目标 APK 对比设备版本"],
   screen: ["cast", "屏幕监控", "按需刷新截图，打开独立投屏或录屏窗口"],
   files: ["folder", "共享文件", "在设备的共享存储与电脑之间传输文件"],
   tasks: ["task", "任务中心", "跟踪本批进度，查看最近 30 次操作和失败详情"],
@@ -36,8 +36,6 @@ const labels = {
   install: "安装应用",
   reboot: "重启设备",
   apps: "读取应用",
-  launch: "启动应用",
-  stopApp: "停止应用",
   files: "浏览目录",
   pull: "下载文件",
   push: "上传文件",
@@ -132,12 +130,14 @@ function modal(title, html, submit = null, verb = "确认", danger = false) {
 function dismiss() {
   $("dialog").close();
   dialogAction = null;
+  appIntent = null;
 }
 function selectOnly(ips) {
   const changed = ids().slice().sort().join(",") !== ips.slice().sort().join(",");
   selected.clear();
   for (const ip of ips) if (device(ip)) selected.add(ip);
   if (changed) {
+    appIntent = null;
     if (state?.job?.action !== "apps") clearInventory();
     browse = null;
     dir = "/sdcard/";
@@ -145,6 +145,7 @@ function selectOnly(ips) {
 }
 function go(key) {
   hideDeviceMenu();
+  appIntent = null;
   page = key;
   tab = null;
   $("page").scrollTop = 0;
@@ -210,7 +211,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.3.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.4.0</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -431,6 +432,13 @@ async function openReport(path) {
     "选中未完成的 " + ips.length + " 台",
   );
 }
+function taskVersion(job, data) {
+  if (job.action === "install" && data.beforeVersion)
+    return e(data.beforeVersion) + "<br><b>" + e(data.afterVersion || (data.installAttempts ? "未回读" : "未提交")) + "</b>";
+  if (data.userId != null && data.versionCode != null)
+    return `用户 ${e(data.userId)}<br>版本码 ${e(data.versionCode)}`;
+  return e(data.version || "—");
+}
 function tasks() {
   const list = state.job ? [state.job, ...state.history] : state.history;
   const job = currentJob();
@@ -441,20 +449,23 @@ function tasks() {
   const failed = rows.filter(([, r]) => ["fail", "cancel"].includes(r.state));
   const ok = rows.filter(([, r]) => r.state === "ok").length;
   const skip = rows.filter(([, r]) => r.state === "skip").length;
+  const planning = job.action === "appPlan";
+  const appTask = planning || Object.hasOwn(appActions, job.action);
   return `<div class="taskgrid"><div class="history box">${list.map((j) => `<button class="${j === job ? "chosen" : ""}" data-action="tab" data-arg="${e(j.id)}"><b>${e(j.title)}</b> · ${Object.keys(j.rows).length} 台<small>${clock(j.start)} ${j.recovered ? "中断恢复" : j.end ? "" : "进行中"}</small></button>`).join("")}</div>
     <div class="box panel"><div class="progress"><div class="spread"><h2>${e(job.title)}　${count} / ${rows.length}</h2>
     <span>${!job.end ? btn("cancel", "停止任务", "end", "danger") : failed.length ? btn("failed", "选中未完成设备", "", "", false, job.id) : ""}</span></div>
     <progress max="${rows.length}" value="${count}"></progress>
-    <div class="row"><span class="pill good">${job.action === "check" ? "待安装" : "成功"} ${ok}</span><span class="pill neutral">已达标 ${skip}</span><span class="pill bad">失败或停止 ${failed.length}</span></div>
+    <div class="row"><span class="pill good">${planning ? "预检通过" : job.action === "check" ? "待安装" : "成功"} ${ok}</span>${appTask ? "" : `<span class="pill neutral">已达标 ${skip}</span>`}<span class="pill bad">${planning ? "已排除" : "失败或停止"} ${failed.length}</span></div>
+    ${planning ? "<p>本记录仅包含只读预检。请在应用管理页重新预检并确认，无法从历史记录直接执行。</p>" : ""}
     ${job.recovered ? "<p>已恢复中断前的记录。待核实设备请先使用「只查版本与空间」，程序不会自动重装。</p>" : ""}
     ${job.target ? `<p class="wrap">${e(job.target)}</p>` : ""}</div>
     ${table(
-      ["设备", "阶段", job.action === "install" ? "安装前 / 回读" : "读取版本", "用时", "详情"],
+      ["设备", "阶段", appTask ? "用户 / 版本码" : job.action === "install" ? "安装前 / 回读" : "读取版本", "用时", "详情"],
       rows
         .map(
           ([ip, r]) => `<tr>
      <td class="path">${e(ip)}</td><td><span class="pill ${r.state === "ok" ? "good" : r.state === "fail" ? "bad" : "blue"}">${e(r.data.stage || stateText[r.state])}</span></td>
-     <td class="wrap">${job.action === "install" && r.data.beforeVersion ? e(r.data.beforeVersion) + "<br><b>" + e(r.data.afterVersion || (r.data.installAttempts ? "未回读" : "未提交")) + "</b>" : e(r.data.version || "—")}</td><td class="nowrap">${r.start && r.data.stage !== "待核实" ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
+     <td class="wrap">${taskVersion(job, r.data)}</td><td class="nowrap">${r.start && r.data.stage !== "待核实" ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
      <td class="wrap">${e(r.message)}${preflightLine(r.data)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
         )
         .join(""),
@@ -491,7 +502,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.3.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.4.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -557,6 +568,7 @@ function more(ips) {
 }
 function approve(action, ips, params = {}, detail = "") {
   if (!ips.length) throw Error("请先选择设备。");
+  if (action === "appPlan" || Object.hasOwn(appActions, action)) throw Error("请从应用管理重新预检。");
   if (action === "remove") {
     modal(
       "从名单移出 " + ips.length + " 台设备",
@@ -581,8 +593,6 @@ function approve(action, ips, params = {}, detail = "") {
     install: "将检查当前版本，仅向符合条件的设备提交安装。已提交的安装无法通过停止任务撤回。",
     screenshot: "将读取设备当前画面并保存到本机，请确认画面可以采集。",
     logs: "将保存最近的设备日志，可能包含业务信息。",
-    launch: "将在选中的设备上打开此应用。",
-    stopApp: "未保存的数据可能会丢失。",
     push: "文件将写入以下设备的共享目录，不覆盖同名文件。",
     pull: "将文件保存到本机输出目录。",
   };
@@ -592,7 +602,7 @@ function approve(action, ips, params = {}, detail = "") {
     `<p>${descriptions[action]}</p>${detail ? `<div class="note wrap">${e(detail)}</div>` : ""}${pickTargets(ips)}`,
     () => start(action, ips, { ...params, confirmed: true }),
     "确认" + labels[action],
-    ["stopApp", "reboot"].includes(action),
+    action === "reboot",
   );
 }
 function deploy(action, ips, pkgs = packages) {
@@ -633,13 +643,15 @@ async function start(action, ips, params) {
     const job = await call("run", payload);
     state.job = job;
     lastRequest = { ...payload, id: job.id };
-    if (["check", "install"].includes(action)) checked = null;
+    if (["check", "install", "uninstall"].includes(action)) checked = null;
     if (action === "files") browse = null;
-    if (["apps", "install"].includes(action)) clearInventory();
+    if (["apps", "install", "uninstall"].includes(action)) clearInventory();
     if (action === "check") relation = "";
+    // A slow preflight acknowledgement must not overwrite another page's unsaved form.
+    if (action === "appPlan" && page !== "apps") return chromeUI();
     if (
       (action === "check" && page === "apps") ||
-      ["apps", "files", "screenshot", "launch", "stopApp", "pull", "push"].includes(action)
+      ["apps", "appPlan", "files", "screenshot", "pull", "push"].includes(action)
     )
       render();
     else go("tasks");
@@ -864,7 +876,8 @@ async function act(action, arg, button) {
       selectOnly(ips);
       return go("home");
     }
-    if (arg !== lastRequest?.id) throw Error("当前任务已变化。");
+    if (arg !== lastRequest?.id || !["check", "install", "ping", "health"].includes(j.action))
+      throw Error("当前任务无法直接重试，请重新选择操作。");
     if (j.action === "check") {
       resetFilters();
       selectOnly(ips);
@@ -874,7 +887,7 @@ async function act(action, arg, button) {
   if (action === "cancel") {
     modal(
       "停止当前任务",
-      "<p>未提交的操作将停止。已交给设备的安装或重启请再次核对。</p>",
+      "<p>尚未提交的操作将停止。已交给设备的操作无法撤回，请再次核实结果。</p>",
       async () => {
         await call("cancel");
         toast("已请求停止，请等待当前操作收尾。");
@@ -891,6 +904,7 @@ async function act(action, arg, button) {
     return;
   }
   if (action === "appView") {
+    if (appView !== arg) appIntent = null;
     appView = arg;
     if (page !== "apps") go("apps");
     else render();
@@ -916,15 +930,12 @@ async function act(action, arg, button) {
     return go(action === "onlyRow" ? "home" : "apps");
   }
   if (action === "usePkg") {
+    appIntent = null;
     selectedApp = arg;
     $("pkg").value = arg;
     return;
   }
-  if (action === "launch" || action === "stopApp") {
-    selectedApp = $("pkg").value.trim();
-    if (!selectedApp) throw Error("请先选择或填写应用包名。");
-    return approve(action, ids(), { package: selectedApp }, selectedApp);
-  }
+  if (Object.hasOwn(appActions, action)) return planAppAction(action);
   if (["up", "enter", "files"].includes(action)) {
     if (action === "up") dir = dir.slice(0, -1).replace(/[^/]+$/, "");
     if (action === "enter") dir += arg + "/";
@@ -982,6 +993,7 @@ function onMessage({ data: m }) {
   }
   if (m.event === "done") {
     const j = m.job;
+    if (j.id !== state.job?.id) return;
     state.history = [j, ...state.history].slice(0, 30);
     state.devices = m.devices;
     if (m.monitor) state.monitor = m.monitor;
@@ -1008,6 +1020,11 @@ function onMessage({ data: m }) {
     if (page !== "settings") render();
     else chromeUI();
     refreshDetail();
+    if (j.action === "appPlan") {
+      reviewAppPlan(j);
+      if (m.warning) showError(new Error(m.warning));
+      return;
+    }
     toast(
       m.warning ||
         (failed.length ? j.title + " · " + failed.length + " 台未完成，详情见任务中心" : j.title + "已完成"),
@@ -1058,6 +1075,7 @@ document.addEventListener("change", (ev) => {
     paintDevices();
   }
   if (t.id === "all" || t.dataset.check) {
+    appIntent = null;
     const changed = t.id === "all" ? visible().map((d) => d.ip) : [t.dataset.check];
     for (const ip of changed) t.checked ? selected.add(ip) : selected.delete(ip);
     if (state.job?.action !== "apps") clearInventory();
@@ -1079,7 +1097,10 @@ document.addEventListener("input", (ev) => {
     appPage = 0;
     $("appResults").innerHTML = inventoryTable();
   }
-  if (ev.target.id === "pkg") selectedApp = ev.target.value;
+  if (ev.target.id === "pkg") {
+    appIntent = null;
+    selectedApp = ev.target.value;
+  }
 });
 document.addEventListener("dblclick", (ev) => {
   const row = ev.target.closest("tr[data-ip]");

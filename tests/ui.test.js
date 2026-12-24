@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const model = require("../ui/model.js");
 require("./columns.test.js");
+require("./app-actions.test.js");
 test("APK filters require the same selection and use only the chosen package", () => {
   const ips = ["a", "b", "c", "d"],
     pkgs = [

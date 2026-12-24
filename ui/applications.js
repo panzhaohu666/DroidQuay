@@ -6,7 +6,9 @@ let appView = "list",
   relation = "",
   comparisonPackage = "";
 let inventoryJob = null;
+let appIntent = null;
 const inventories = new Map();
+const appActions = { launch: "批量启动", stopApp: "批量停止", uninstall: "批量卸载" };
 const relations = {
   "": "全部",
   missing: "未安装",
@@ -20,6 +22,79 @@ function clearInventory() {
   inventories.clear();
   appSearch = "";
   appPage = 0;
+}
+async function planAppAction(operation) {
+  if (page !== "apps" || appView !== "list" || state.demo || committing || state.job) return;
+  if (!selected.size) throw Error("请先选择设备。");
+  selectedApp = $("pkg").value.trim();
+  if (!selectedApp) throw Error("请先选择或填写应用包名。");
+  appIntent = { operation, package: selectedApp };
+  try {
+    await start("appPlan", ids(), appIntent);
+  } catch (error) {
+    appIntent = null;
+    throw error;
+  }
+}
+function reviewAppPlan(job) {
+  const intent = appIntent;
+  const current = () =>
+    intent &&
+    intent === appIntent &&
+    page === "apps" &&
+    appView === "list" &&
+    state.history[0]?.id === job.id &&
+    ids().every((ip) => device(ip)) &&
+    Model.appPreview(job, lastRequest, ids(), $("pkg").value.trim());
+  const plan = current();
+  if (!plan || $("dialog").open) {
+    appIntent = null;
+    return toast("本次预检已失效，未执行应用操作。请重新预检。", true);
+  }
+  const { operation, eligible, excluded, target } = plan;
+  const uninstall = operation === "uninstall";
+  const risk = {
+    launch: "将在可执行设备上打开应用，可能切换当前画面。",
+    stopApp: "将在可执行设备上强制停止应用。未保存的数据可能丢失。",
+    uninstall: "将卸载可执行设备上对应用户的应用，并删除该用户的应用数据。此操作不可撤销。",
+  };
+  const row = ({ ip, userId, versionCode, reason }) =>
+    `<div class="entry"><div class="wrap"><b>${e(device(ip)?.name || "未命名终端")}</b><br><small class="path">${e(ip)}</small></div>
+    ${reason ? `<span class="wrap error">已排除 · ${e(reason)}</span>` : `<span class="path">用户 ${e(userId)} · 版本码 ${e(versionCode)}</span>`}</div>`;
+  const count = eligible.length;
+  const preview = `<div class="app-preview">
+    <b class="wrap">${e(target)}</b>
+    <div class="row"><span class="pill good">可执行 ${count} 台</span><span class="pill neutral">已排除 ${excluded.length} 台</span>
+    <small class="right">仅限当前用户的第三方应用</small></div>
+    <div class="targets">${eligible.map(row).join("")}${excluded.map(row).join("")}</div>
+    ${count ? `<div class="${operation === "launch" ? "note" : "notice"}">${risk[operation]}</div>
+    <small>预检结果 5 分钟内有效。提交前会再次核对用户、包名和版本码。</small>` : "<p>没有符合条件的设备，未执行应用操作。</p>"}
+    ${count && uninstall ? '<label class="label">输入上方完整包名确认卸载<input id="confirmPackage" spellcheck="false" autocomplete="off"></label>' : ""}
+  </div>`;
+  function confirm() {
+    if (!$("dialog").open || dialogAction !== confirm) return;
+    const typed = $("confirmPackage")?.value;
+    if (uninstall && typed !== target) throw Error("输入的包名与目标不一致。");
+    const command = current() && Model.appSubmission(plan, typed);
+    appIntent = null;
+    dismiss();
+    if (!command) throw Error("预检已失效，请重新核对设备和应用。");
+    const { action, ips, ...params } = command;
+    return start(action, ips, params);
+  }
+  modal(
+    appActions[operation] + " · 核对名单",
+    preview,
+    count ? confirm : null,
+    "确认" + appActions[operation].slice(2) + " " + count + " 台",
+    operation !== "launch",
+  );
+  if (count && uninstall) {
+    const input = $("confirmPackage");
+    const button = $("dialog").querySelector('[data-action="confirm"]');
+    button.disabled = true;
+    input.addEventListener("input", () => (button.disabled = input.value !== target));
+  }
 }
 function appComparison() {
   const target = packages.find((p) => p.name === comparisonPackage) || packages[0];
@@ -59,7 +134,8 @@ function applicationsPage() {
   const compare = appView === "compare";
   const busy = !!state.job || state.demo;
   const tabs = `<div class="tabbar">${btn("appView", "应用清单", "grid", compare ? "" : "chosen", false, "list")}${btn("appView", "对比 APK", "package", compare ? "chosen" : "", false, "compare")}</div>`;
-  const head = `<div class="spread app-head">${tabs}<small>查询不会安装或更改设备上的应用</small></div>`;
+  const hint = compare ? "查询不会安装或更改设备上的应用" : "批量操作先预检，核对名单并确认后才执行";
+  const head = `<div class="spread app-head">${tabs}<small>${hint}</small></div>`;
   if (compare) {
     const current = packages.find((p) => p.name === comparisonPackage) || packages[0];
     const choices = packages
@@ -95,6 +171,7 @@ function applicationsPage() {
     );
   }
   const off = busy || !selected.size;
+  const planning = state.job?.action === "appPlan";
   return (
     head +
     `<section class="box panel"><div class="filters">
@@ -104,8 +181,9 @@ function applicationsPage() {
     <div id="appResults" class="app-content">${inventoryTable()}</div>
   </section>
   <section class="box row app-controls">
-    <input class="grow" id="pkg" aria-label="操作的第三方应用包名" placeholder="从清单选用或填写应用包名" value="${e(selectedApp)}">
-    ${btn("launch", "启动应用", "play", "", off)}${btn("stopApp", "停止应用", "end", "danger", off)}
+    <input class="grow" id="pkg" aria-label="操作的第三方应用包名" placeholder="从清单选用或填写应用包名" value="${e(selectedApp)}" ${planning ? "readonly" : ""}>
+    ${planning ? `<span class="watch-note" role="status">${e(state.job.title)}中…</span>` : ""}
+    ${btn("launch", appActions.launch, "play", "", off)}${btn("stopApp", appActions.stopApp, "end", "", off)}${btn("uninstall", appActions.uninstall, "trash", "danger", off)}
   </section>`
   );
 }
@@ -136,7 +214,7 @@ function inventoryTable() {
           ? "未发现第三方应用"
           : e(inventoryJob.job.rows[r.ip]?.message || "查询未完成");
       return `<tr><td>${e(name(r.ip))}<br><small class="path">${e(r.ip)}</small></td><td class="wrap ${r.status === "unknown" ? "error" : ""}">${detail}</td>
-    <td class="path">${entry ? e(r.version || "未知") : "—"}</td><td>${entry ? btn("usePkg", "选用", "", "link", false, r.name) : ""}</td></tr>`;
+    <td class="path">${entry ? e(r.version || "未知") : "—"}</td><td>${entry ? btn("usePkg", "选用", "", "link", !!state.job, r.name) : ""}</td></tr>`;
     })
     .join("");
   const failed = selected.size - inventories.size;
