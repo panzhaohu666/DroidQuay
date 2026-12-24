@@ -1,6 +1,58 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const model = require("../ui/model.js");
+require("./columns.test.js");
+test("APK filters require the same selection and use only the chosen package", () => {
+  const ips = ["a", "b", "c", "d"],
+    pkgs = [
+      { name: "aa", stamp: "one" },
+      { name: "bb", stamp: "two" },
+    ];
+  const rows = {
+    a: {
+      state: "ok",
+      data: { comparisons: { aa: { relation: "older", version: "2 (4)" }, bb: { relation: "missing" } } },
+    },
+    b: { state: "ok", data: { comparisons: { aa: { relation: "missing" } } } },
+    c: { state: "fail", data: {} },
+    d: { state: "cancel", data: { comparisons: { aa: { relation: "older" } } } },
+  };
+  const check = { signature: model.signature(ips, pkgs), job: { action: "check", end: 1, rows } };
+  assert.deepEqual(
+    model.comparisons(check, ips, pkgs, "aa").map((r) => r.relation),
+    ["older", "missing", "unknown", "unknown"],
+  );
+  assert.deepEqual(
+    model.comparisons(check, ips, pkgs, "bb").map((r) => r.relation),
+    ["missing", "unknown", "unknown", "unknown"],
+  );
+  assert.deepEqual(model.comparisons(check, ips.slice(1), pkgs, "aa"), []);
+  assert.deepEqual(model.comparisons(check, ips, pkgs.slice(1), "bb"), []);
+  assert.deepEqual(model.comparisons(null, ips, pkgs, "aa"), []);
+});
+test("application inventory distinguishes a failed read, no apps and an unknown version", () => {
+  const lists = new Map([
+    [
+      "a",
+      [
+        { name: "org.demo", version: "9007199254740993" },
+        { name: "org.two", version: "" },
+      ],
+    ],
+    ["b", []],
+  ]);
+  const rows = model.inventory(["a", "b", "c"], lists);
+  assert.deepEqual(
+    rows.map((r) => r.status),
+    ["installed", "installed", "empty", "unknown"],
+  );
+  assert.equal(rows[0].version, "9007199254740993");
+  assert.equal(rows[1].version, "");
+  assert.deepEqual(
+    model.inventory(["b"], lists).map((r) => r.ip),
+    ["b"],
+  );
+});
 const devices = [
   { ip: "192.0.2.4", group: "A", name: "西门", online: true },
   { ip: "192.0.2.5", group: "A", name: "北门", online: false },

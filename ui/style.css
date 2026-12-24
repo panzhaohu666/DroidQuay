@@ -799,6 +799,73 @@ progress {
   background: var(--blue);
   color: var(--accent);
 }
+.app-head {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.app-head .tabbar {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 4px;
+}
+.app-content {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+  flex: 1;
+}
+.app-content .empty {
+  overflow: auto;
+  min-height: 130px;
+}
+.app-relations {
+  padding-top: 0;
+}
+.app-relations .tabbar {
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.app-relations button {
+  padding: 0 10px;
+  height: 32px;
+}
+.app-controls {
+  padding: 13px 17px;
+}
+#deviceMenu:not([hidden]) {
+  position: fixed;
+  z-index: 8;
+  display: grid;
+  padding: 7px;
+  min-width: 182px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 8px 28px #14244526;
+  background: var(--card);
+}
+#deviceMenu button {
+  justify-content: flex-start;
+}
+#deviceMenu small {
+  margin: 3px 8px 7px;
+  padding-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+}
+#dropHint:not([hidden]) {
+  position: fixed;
+  inset: 14px;
+  display: grid;
+  place-items: center;
+  z-index: 10;
+  pointer-events: none;
+  border: 2px dashed var(--accent);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--blue) 94%, transparent);
+  color: var(--accent);
+  font-size: 19px;
+  font-weight: 600;
+}
 @media (max-width: 1180px) {
   :root {
     --nav: 178px;

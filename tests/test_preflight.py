@@ -133,6 +133,16 @@ class Preflight(unittest.TestCase):
         self.assertFalse(data.get("afterVersion"))
         self.assertEqual(data["installAttempts"], 0)
 
+    def test_reconnect_clears_stale_missing_status_when_new_read_fails(self):
+        second = self.make_apk("org.example.second")
+        self.df = [ENOUGH, OFFLINE]
+        with patch.object(Installation, "version", side_effect=[(10, "1"), None, _Failure("拒绝访问")]):
+            state, data = self.task("check", [self.path, second])
+        self.assertEqual(state, "fail")
+        self.assertEqual(data["comparisons"]["org.example.app"]["relation"], "older")
+        self.assertNotIn("org.example.second", data["comparisons"])
+        self.assertEqual(data["installAttempts"], 0)
+
     def test_upgrade_while_offline_is_skipped_after_reconnect(self):
         def disconnect():
             self.current["org.example.app"] = "2.4"

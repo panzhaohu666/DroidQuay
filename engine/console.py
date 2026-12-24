@@ -284,7 +284,7 @@ class Console:
         ips = self.targets(req)
         if action in CONFIRM and req.get("confirmed") is not True:
             raise ValueError("请先核对本次操作和设备名单。")
-        if action in {"files", "apps", "pull"} and len(ips) != 1:
+        if action in {"files", "pull"} and len(ips) != 1:
             raise ValueError("请只选一台设备。")
         if (
             action in {"install", "reboot", "stopApp"}

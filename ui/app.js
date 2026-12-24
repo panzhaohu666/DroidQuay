@@ -4,18 +4,24 @@ const e = Model.esc;
 const bridge = window.chrome?.webview;
 const waiting = new Map();
 let sequence = 0;
-function call(cmd, args = {}) {
+function call(cmd, args = {}, files = null) {
   return new Promise((resolve, reject) => {
     if (!bridge) return reject(new Error("请通过 DroidQuay.exe 打开桌面程序。"));
     const id = ++sequence;
     waiting.set(id, { resolve, reject });
-    bridge.postMessage({ ...args, id, cmd });
+    try {
+      if (files) bridge.postMessageWithAdditionalObjects({ id, cmd }, files);
+      else bridge.postMessage({ ...args, id, cmd });
+    } catch (error) {
+      waiting.delete(id);
+      reject(error);
+    }
   });
 }
 const pages = {
   home: ["device", "设备总览", "管理终端、查看最近检测结果并执行批量操作"],
   apk: ["package", "应用部署", "核对安装包版本，按设备查看安装结果"],
-  apps: ["grid", "应用管理", "查看单台设备上的第三方应用，按包名管理已选设备"],
+  apps: ["grid", "应用管理", "查看第三方应用清单，按目标 APK 对比设备版本"],
   screen: ["cast", "屏幕监控", "按需刷新截图，打开独立投屏或录屏窗口"],
   files: ["folder", "共享文件", "在设备的共享存储与电脑之间传输文件"],
   tasks: ["task", "任务中心", "跟踪本批进度，查看最近 30 次操作和失败详情"],
@@ -70,7 +76,8 @@ let group = "",
 const ids = () => Array.from(selected);
 const pending = () => Model.pending(checked, ids(), packages);
 const displayed = () => state.devices.map((d) => Model.observed(d, observations.get(d.ip), state.monitor));
-const visible = () => Model.filter(displayed(), query, group, status);
+let columns;
+const visible = () => columns.sort(Model.filter(displayed(), query, group, status));
 const device = (ip) => state.devices.find((d) => d.ip === ip);
 const name = (ip) => device(ip)?.name || ip;
 const selectedList = () => state.devices.filter((d) => selected.has(d.ip));
@@ -131,11 +138,13 @@ function selectOnly(ips) {
   selected.clear();
   for (const ip of ips) if (device(ip)) selected.add(ip);
   if (changed) {
+    if (state?.job?.action !== "apps") clearInventory();
     browse = null;
     dir = "/sdcard/";
   }
 }
 function go(key) {
+  hideDeviceMenu();
   page = key;
   tab = null;
   $("page").scrollTop = 0;
@@ -201,7 +210,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.2.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.3.0</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -224,7 +233,7 @@ function render() {
   chromeUI();
   const root = $("page"),
     lastTop = root.querySelector(".scroll")?.scrollTop;
-  root.innerHTML = { home, apk, apps, files, screen: monitor, tasks, settings }[page]();
+  root.innerHTML = { home, apk, apps: applicationsPage, files, screen: monitor, tasks, settings }[page]();
   if (page === "home") paintDevices();
   if (lastTop && root.querySelector(".scroll")) root.querySelector(".scroll").scrollTop = lastTop;
 }
@@ -278,6 +287,7 @@ function paintDevices() {
           "输入终端 IP，或从 TXT、CSV、XLS 和 XLSX 批量导入。",
           btn("add", "添加设备", "plus", "primary"),
         );
+  columns.attach($("deviceList").querySelector("table"));
   if ($("all")) $("all").indeterminate = !all && ds.some((d) => selected.has(d.ip));
   const off = !selected.size || !!state.job;
   $("selection").innerHTML =
@@ -304,20 +314,13 @@ function apk() {
     <small>选用时会替换当前选择并重新检查文件，不会自动安装。</small></section>`
     : "";
   return `<div class="split"><section class="box stack"><div class="spread"><h2>安装包</h2>${btn("chooseApk", "选择 APK", "plus", "primary", !!state.job)}</div>
-    ${packages.length ? packages.map((p) => `<div class="entry">${tile("package")}<div class="wrap"><b>${e(p.name)}</b><p>${e(p.label || "版本名未知")}（${e(p.code)}）</p><small>${e(p.path)}</small></div></div>`).join("") : empty("尚未选择 APK", "支持多个独立安装包。同一包名一次只能选择一个版本。")}
+    ${packages.length ? packages.map((p) => `<div class="entry">${tile("package")}<div class="wrap"><b>${e(p.name)}</b><p>${e(p.label || "版本名未知")}（${e(p.code)}）</p><small>${e(p.path)}</small></div></div>`).join("") : empty("尚未选择 APK", "拖入 APK 或点击「选择 APK」，支持一次读取多个独立安装包。")}
     <div class="note">并发 ${state.settings.parallel} 台。自动检查连接、系统就绪状态和版本。待更新的包会检查可用空间，安装后回读版本。</div>
+    ${Model.matches(checked, ids(), packages) ? btn("appView", "按版本筛选设备", "grid", "", !!state.job, "compare") : ""}
     <div class="actions">${btn("check", "只查版本与空间", "search", "", off)}${btn("pending", "安装待更新 (" + pending().length + ")", "", "primary", off || !pending().length)}${btn("install", "直接安装", "", "", off)}</div></section>
     <div class="stack">${targetCard()}${recent}<section class="box"><h2>安装记录</h2><p>查看每台终端的处理阶段、回读版本和失败详情。</p>${btn("go", "查看任务中心", "task", "", false, "tasks")}</section></div></div>`;
 }
 const one = () => (selected.size === 1 ? ids()[0] : "");
-function apps() {
-  const listed = browse?.kind === "apps" && browse.ip === one() ? browse.items : null;
-  return `<div class="box stack"><div class="spread"><h2>批量管理第三方应用</h2><span class="muted">已选 ${selected.size} 台</span></div>
-    <div class="cols"><input class="grow" id="pkg" placeholder="应用包名，例如 org.example.display" value="${e(selectedApp)}">${btn("launch", "启动应用", "play", "primary", !selected.size || !!state.job)}${btn("stopApp", "停止应用", "end", "danger", !selected.size || !!state.job)}</div>
-    <small>可以从下方列表选取包名，或输入已知包名。批量操作会逐台检查应用是否已安装。</small></div>
-   <section class="box panel"><div class="filters"><h2>应用列表</h2><p>${e(one() ? name(one()) : "请选择单台设备读取")}</p><div class="right">${btn("apps", "读取应用", "grid", "", !one() || !!state.job)}</div></div>
-   ${listed?.length ? table(["包名", "版本码", "操作"], listed.map((a) => `<tr><td class="wrap">${e(a.name)}</td><td>${e(a.version || "—")}</td><td>${btn("usePkg", "选用", "", "link", false, a.name)}</td></tr>`).join("")) : empty(listed ? "未发现第三方应用" : "读取设备的应用列表", "仅显示第三方应用，列表保留在当前窗口中。")}</section>`;
-}
 function files() {
   const listed = browse?.kind === "files" && browse.ip === one() && browse.dir === dir ? browse.items : null;
   return `<section class="box panel"><div class="filters">${btn("up", "上级", "back", "", dir === "/sdcard/" || !!state.job)}
@@ -488,7 +491,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.2.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.3.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -560,6 +563,9 @@ function approve(action, ips, params = {}, detail = "") {
       `<p>仅移除本机登记的地址和备注，设备内的数据不会改变。</p>` + pickTargets(ips),
       async () => {
         state.devices = await call("remove", { ips });
+        if (ips.some((ip) => checked?.job.rows[ip])) checked = null;
+        if (ips.some((ip) => lastRequest?.ips.includes(ip))) lastRequest = null;
+        clearInventory();
         ips.forEach((ip) => thumbs.delete(ip));
         resetFilters();
         selectOnly([]);
@@ -601,7 +607,7 @@ function beginScreen(ip, mode) {
       `<p>${record ? "将无声录制设备画面并保存到本机。" : "在独立窗口显示设备画面，默认禁用远程控制。"}</p>
     ${record ? "" : '<label class="row"><input type="checkbox" id="control">允许鼠标与键盘操作这台设备</label>'}`,
     async () => {
-      if (committing || state.job) throw Error("请等待当前操作完成。");
+      if (committing || inspecting || state.job) throw Error("请等待当前操作完成。");
       committing = true;
       try {
         state.sessions = await call("screen", {
@@ -620,7 +626,7 @@ function beginScreen(ip, mode) {
   );
 }
 async function start(action, ips, params) {
-  if (committing || state.job) throw Error("请等待当前操作完成。");
+  if (committing || inspecting || state.job) throw Error("请等待当前操作完成。");
   committing = true;
   try {
     const payload = { action, ips, ...params };
@@ -628,15 +634,21 @@ async function start(action, ips, params) {
     state.job = job;
     lastRequest = { ...payload, id: job.id };
     if (["check", "install"].includes(action)) checked = null;
-    if (["apps", "files"].includes(action)) browse = null;
-    if (["apps", "files", "screenshot", "launch", "stopApp", "pull", "push"].includes(action)) render();
+    if (action === "files") browse = null;
+    if (["apps", "install"].includes(action)) clearInventory();
+    if (action === "check") relation = "";
+    if (
+      (action === "check" && page === "apps") ||
+      ["apps", "files", "screenshot", "launch", "stopApp", "pull", "push"].includes(action)
+    )
+      render();
     else go("tasks");
   } finally {
     committing = false;
   }
 }
 function closeRequest() {
-  if (committing || watchStarting) {
+  if (committing || inspecting || watchStarting) {
     showError(new Error("操作正在启动，请稍后再关闭窗口。"));
     return;
   }
@@ -776,22 +788,7 @@ async function act(action, arg, button) {
   }
   if (action === "chooseApk" || action === "recentApk") {
     const previous = action === "recentApk" ? state.recent[Number(arg)] : null;
-    const paths = previous ? [previous.path] : await call("pick", { kind: "apks" });
-    if (paths.length) {
-      packages = [];
-      checked = null;
-      if (lastRequest?.packages) lastRequest = null;
-      render();
-      const result = await call("inspect", {
-        paths,
-        withRecent: true,
-        ...(previous ? { stamp: previous.stamp } : {}),
-      });
-      packages = result.packages;
-      state.recent = result.recent;
-      render();
-    }
-    return;
+    return readPackages(previous);
   }
   if (action === "reports") {
     reportList = await call("reports");
@@ -893,6 +890,31 @@ async function act(action, arg, button) {
     modal("结束所有投屏与录屏", pickTargets(Object.keys(state.sessions)), () => call("stopAll"), "结束全部");
     return;
   }
+  if (action === "appView") {
+    appView = arg;
+    if (page !== "apps") go("apps");
+    else render();
+    return;
+  }
+  if (action === "compareApps") return deploy("check", ids());
+  if (action === "relation") {
+    relation = arg;
+    render();
+    return;
+  }
+  if (action === "selectMatches") return chooseComparisonRows();
+  if (action === "appPage") {
+    appPage += Number(arg);
+    $("appResults").innerHTML = inventoryTable();
+    return;
+  }
+  if (action === "rowApps" || action === "rowCompare" || action === "onlyRow") {
+    if (!device(arg)) throw Error("设备名单已变化。");
+    resetFilters();
+    selectOnly([arg]);
+    appView = action === "rowCompare" ? "compare" : "list";
+    return go(action === "onlyRow" ? "home" : "apps");
+  }
   if (action === "usePkg") {
     selectedApp = arg;
     $("pkg").value = arg;
@@ -953,9 +975,9 @@ function onMessage({ data: m }) {
   if (m.event === "monitor") return handleReading(m);
   if (m.event === "progress" && state.job?.id === m.jobId) {
     state.job.rows[m.ip] = m.row;
-    for (const k of ["apps", "files"]) {
-      if (m.extra?.[k] && m.ip === one()) browse = { kind: k, ip: m.ip, dir, items: m.extra[k] };
-    }
+    if (state.job.action === "apps" && Array.isArray(m.extra?.apps) && m.row.state === "ok")
+      inventories.set(m.ip, m.extra.apps);
+    if (m.extra?.files && m.ip === one()) browse = { kind: "files", ip: m.ip, dir, items: m.extra.files };
     refreshProgress();
   }
   if (m.event === "done") {
@@ -969,6 +991,17 @@ function onMessage({ data: m }) {
     const failed = Object.values(j.rows).filter((r) => r.state === "fail" || r.state === "cancel");
     if (j.action === "check" && lastRequest?.id === j.id)
       checked = { job: j, signature: Model.signature(lastRequest.ips, lastRequest.packages) };
+    if (
+      j.action === "apps" &&
+      lastRequest?.id === j.id &&
+      Model.signature(lastRequest.ips, []) === Model.signature(ids(), [])
+    ) {
+      inventoryJob = {
+        job: j,
+        signature: Model.signature(ids(), []),
+        items: Model.inventory(ids(), inventories),
+      };
+    }
     if (j.action === "screenshot") loadPreviews(j.rows);
     if (j.action === "push") browse = null;
     if ($("dialog").open && $("dialog").querySelector(".danger")?.textContent === "停止任务") dismiss();
@@ -1008,10 +1041,16 @@ async function loadPreviews(rows) {
 }
 document.addEventListener("click", (ev) => {
   const b = ev.target.closest("button[data-action]");
+  if (!$("deviceMenu").hidden) hideDeviceMenu();
   if (b && !b.disabled) act(b.dataset.action, b.dataset.arg, b).catch(showError);
 });
 document.addEventListener("change", (ev) => {
   const t = ev.target;
+  if (t.id === "comparePkg") {
+    comparisonPackage = t.value;
+    relation = "";
+    render();
+  }
   if (t.id === "status" || t.id === "group") {
     status = $("status").value;
     group = $("group").value;
@@ -1021,6 +1060,7 @@ document.addEventListener("change", (ev) => {
   if (t.id === "all" || t.dataset.check) {
     const changed = t.id === "all" ? visible().map((d) => d.ip) : [t.dataset.check];
     for (const ip of changed) t.checked ? selected.add(ip) : selected.delete(ip);
+    if (state.job?.action !== "apps") clearInventory();
     browse = null;
     dir = "/sdcard/";
     const scroll = $("deviceList").querySelector(".scroll")?.scrollTop;
@@ -1034,23 +1074,22 @@ document.addEventListener("input", (ev) => {
     clearHidden();
     paintDevices();
   }
+  if (ev.target.id === "appSearch") {
+    appSearch = ev.target.value;
+    appPage = 0;
+    $("appResults").innerHTML = inventoryTable();
+  }
   if (ev.target.id === "pkg") selectedApp = ev.target.value;
 });
 document.addEventListener("dblclick", (ev) => {
   const row = ev.target.closest("tr[data-ip]");
   if (row && !ev.target.closest("button,input")) edit(row.dataset.ip);
 });
-document.addEventListener("contextmenu", (ev) => {
-  const row = ev.target.closest("tr[data-ip]");
-  if (row) {
-    ev.preventDefault();
-    more([row.dataset.ip]);
-  }
-});
 bridge?.addEventListener("message", onMessage);
 call("init")
   .then((result) => {
     state = result;
+    columns = Columns.create(paintDevices, { demo: state.demo });
     render();
     if (state.startupWarning) toast(state.startupWarning, true);
     document.body.dataset.ready = "true";

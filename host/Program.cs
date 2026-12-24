@@ -75,10 +75,12 @@ sealed class Desktop : Form
 {
     const string Host = "app.droidquay.invalid";
     const string StartPage = "https://" + Host + "/index.html";
-    readonly WebView2 web = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
+    readonly WebView2 web = new() { Dock = DockStyle.Fill };
     readonly SemaphoreSlim sending = new(1, 1);
     readonly bool demo;
     readonly string? capture;
+    readonly string? windowFile;
+    bool maximized;
     Process? worker;
     long? initId;
     bool initialized, stopping, canClose;
@@ -88,15 +90,28 @@ sealed class Desktop : Form
     {
         this.demo = demo;
         this.capture = capture;
-        Text = "DroidQuay 1.2.0" + (demo ? " · 演示" : "");
+        Text = "DroidQuay 1.3.0" + (demo ? " · 演示" : "");
         Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         BackColor = Color.FromArgb(246, 248, 252);
+        web.AllowExternalDrop = !demo && capture == null;
         Controls.Add(web);
         var screen = Screen.PrimaryScreen!.WorkingArea;
         int Fit(int pixels, int limit) => Math.Min(limit, pixels * DeviceDpi / 96);
         Size = SizeFromClientSize(new Size(Fit(1360, screen.Width - 32), Fit(850, screen.Height - 64)));
         MinimumSize = new Size(Fit(940, screen.Width), Fit(620, screen.Height));
         StartPosition = FormStartPosition.CenterScreen;
+        if (!demo && capture == null)
+        {
+            windowFile = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "DroidQuay", "window.json");
+            if (DesktopState.Load(windowFile) is { } saved)
+            {
+                Size = saved.Fit(DeviceDpi, MinimumSize, screen.Size);
+                StartPosition = FormStartPosition.Manual;
+                Location = new Point(screen.Left + (screen.Width - Width) / 2, screen.Top + (screen.Height - Height) / 2);
+                if (saved.Maximized) WindowState = FormWindowState.Maximized;
+            }
+        }
         if (capture != null)
         {
             ShowInTaskbar = false;
@@ -106,6 +121,13 @@ sealed class Desktop : Form
     }
 
     protected override bool ShowWithoutActivation => capture != null;
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState != FormWindowState.Minimized)
+            maximized = WindowState == FormWindowState.Maximized;
+    }
 
     protected override async void OnShown(EventArgs e)
     {
@@ -158,13 +180,7 @@ sealed class Desktop : Form
             if (!args.Request.Uri.StartsWith("https://" + Host + "/", StringComparison.Ordinal))
                 args.Response = core.Environment.CreateWebResourceResponse(null, 403, "Blocked", "");
         };
-        core.WebMessageReceived += (_, args) =>
-        {
-            if (stopping || args.Source != StartPage) return;
-            string json = args.WebMessageAsJson;
-            // Native file pickers must run after the WebView callback has returned.
-            BeginInvoke(() => Receive(json));
-        };
+        core.WebMessageReceived += (_, args) => Receive(args);
         core.ProcessFailed += (_, args) =>
         {
             if (args.ProcessFailedKind is CoreWebView2ProcessFailedKind.BrowserProcessExited
@@ -215,21 +231,31 @@ sealed class Desktop : Form
         catch (Exception ex) { Error("设备服务通信中断。 " + ex.Message); }
     }
 
-    async void Receive(string json)
+    async void Receive(CoreWebView2WebMessageReceivedEventArgs args)
     {
-        if (stopping || worker == null || web.CoreWebView2.Source != StartPage) return;
+        if (stopping || worker == null || args.Source != StartPage || web.CoreWebView2.Source != StartPage) return;
         long requestId = 0;
         try
         {
-            using var message = JsonDocument.Parse(json);
+            using var message = JsonDocument.Parse(args.WebMessageAsJson);
             var data = message.RootElement;
             requestId = data.GetProperty("id").GetInt64();
             var cmd = data.GetProperty("cmd").GetString();
             if (capture != null && cmd != "init") throw new InvalidOperationException("自检仅允许初始化。");
-            if (cmd == "close") { Shutdown(); return; }
-            if (cmd == "pick")
+            // Read native file objects inside the callback, before returning control to WebView2.
+            string?[]? dropped = null;
+            if (cmd == "dropApks")
             {
-                var paths = Pick(data.GetProperty("kind").GetString());
+                if (demo || !initialized) throw new InvalidOperationException("请在正式窗口加载完成后拖入 APK。");
+                dropped = args.AdditionalObjects?.Select(item => (item as CoreWebView2File)?.Path).ToArray();
+            }
+            // Native file pickers must run after the WebView callback has returned.
+            await Task.Yield();
+            if (stopping || web.CoreWebView2.Source != StartPage) return;
+            if (cmd == "close") { Shutdown(); return; }
+            if (cmd is "pick" or "dropApks")
+            {
+                var paths = cmd == "dropApks" ? DesktopState.LocalApks(dropped) : Pick(data.GetProperty("kind").GetString());
                 Reply(new { id = requestId, ok = true, result = paths });
                 return;
             }
@@ -306,6 +332,12 @@ sealed class Desktop : Form
     {
         if (stopping) return;
         stopping = true;
+        if (windowFile != null && initialized && Result == 0)
+        {
+            Size normal = WindowState == FormWindowState.Normal ? Size : RestoreBounds.Size;
+            if (normal.Width > 0 && normal.Height > 0)
+                new DesktopState(normal.Width, normal.Height, DeviceDpi, maximized).Save(windowFile);
+        }
         Hide();
         if (worker != null)
         {

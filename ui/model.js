@@ -64,14 +64,36 @@ const Model = {
     while (cache.size + ips.length > 48) cache.delete(cache.keys().next().value);
     return { ips, total };
   },
+  inventory(ips, lists) {
+    return ips.flatMap((ip) => {
+      const list = lists.get(ip);
+      if (!list?.length) return [{ ip, status: list ? "empty" : "unknown" }];
+      return list.map(({ name, version }) => ({ ip, status: "installed", name, version }));
+    });
+  },
+  matches(checked, ips, packages) {
+    return (
+      checked?.job.end &&
+      checked.job.action === "check" &&
+      checked.signature === this.signature(ips, packages)
+    );
+  },
+  comparisons(checked, ips, packages, pkg) {
+    if (!this.matches(checked, ips, packages) || !packages.some((p) => p.name === pkg)) return [];
+    return ips.map((ip) => {
+      const row = checked.job.rows[ip];
+      const details = row?.state !== "cancel" && row?.data?.comparisons?.[pkg];
+      return {
+        ip,
+        relation: details?.relation || "unknown",
+        version: details?.version || "",
+        message: row?.message || "",
+        state: row?.state,
+      };
+    });
+  },
   pending(checked, ips, packages) {
-    if (
-      !checked ||
-      !checked.job.end ||
-      checked.job.action !== "check" ||
-      checked.signature !== this.signature(ips, packages)
-    )
-      return [];
+    if (!this.matches(checked, ips, packages)) return [];
     return ips.filter((ip) => checked.job.rows[ip]?.state === "ok");
   },
 };

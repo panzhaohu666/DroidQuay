@@ -15,6 +15,9 @@ from .operations import _ops_targets
 
 
 _PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
+_NO_VERSION_FLAG = re.compile(
+    r"(?:Error:\s*)?(?:unknown|unsupported|unrecognized) option:?\s+--show-versioncode", re.I
+)
 _NAME = re.compile(r"[\w .()（）【】+，、,-]{1,220}")
 _RESERVED = re.compile(r"(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\..*)?", re.I)
 
@@ -85,7 +88,16 @@ def _operation(service, ip, action, options):
     def shell(*args, timeout=18):
         rc, output = service.command(["-s", ip + ":5555", "shell", *args], timeout)
         output = _adb_message(output) if "\0" not in output else output
+        if action == "apps":
+            service.check()
+            # Some Android releases print the unsupported option with exit code 0.
+            # Retry just this read, retaining both the user and third-party filters.
+            if "--show-versioncode" in args and _NO_VERSION_FLAG.fullmatch(output):
+                return shell("pm", "list", "packages", "-3", "--user", "current")
         if rc or re.search(r"(?im)^(?:error|exception|securityexception)\b", output):
+            if action == "apps":
+                # Diagnostics are persisted in history, but the inventory is session-only.
+                output = "\n".join(s for s in output.splitlines() if not s.startswith("package:"))
             raise _Failure(_summary(output) or f"设备命令返回 {rc}，请检查路径和设备权限。")
         return output
 
@@ -96,10 +108,15 @@ def _operation(service, ip, action, options):
             result = re.fullmatch(r"package:([^\s]+)(?:\s+versionCode:(\d+))?", row)
             if not result or not _PACKAGE.fullmatch(result[1]):
                 raise _Failure("无法识别第三方应用列表，请确认系统支持版本码查询。")
-            packages[result[1]] = result[2] or ""
+            name, code = result[1], result[2] or ""
+            if action == "apps" and name in packages and packages[name] != code:
+                raise _Failure("同一包名的版本码不一致，请重新读取第三方应用列表。")
+            packages[name] = code
         if action == "apps":
             apps = [dict(name=name, version=packages[name]) for name in sorted(packages)]
-            return f"读取到 {len(apps)} 个第三方应用。", {"apps": apps}
+            unknown = sum(not code for code in packages.values())
+            note = f"，其中 {unknown} 个版本码未知" if unknown else ""
+            return f"读取到 {len(apps)} 个第三方应用{note}。", {"apps": apps}
         name = options["package"]
         if name not in packages:
             raise _Failure("设备的第三方应用列表中没有此包名。")

@@ -5,7 +5,7 @@ import threading
 from pathlib import Path
 
 from .apkmeta import read_apk
-from .install_core import Installation, _file_identity
+from .install_core import Installation, _file_identity, _numeric_release
 from .operations import DeviceOps, _ops_targets
 
 
@@ -60,6 +60,20 @@ def _checked_packages(selected):
     return [(p["path"], p["name"], int(p["code"]), p["label"]) for p in current], identities
 
 
+def _relation(current, code, label):
+    """Classify a successful read using the same rules as install preflight."""
+    if current is None:
+        return "missing"
+    if current[0] != code:
+        return "older" if current[0] < code else "newer"
+    if not label or current[1] == label:
+        return "current"
+    installed, target = _numeric_release(current[1]), _numeric_release(label)
+    if installed is None or target is None or installed == target:
+        return "unknown"
+    return "older" if installed < target else "newer"
+
+
 def run(action, ips, options, emit, cancel):
     """Emit (ip, state, message, data) and return a per-device result map.
 
@@ -111,6 +125,7 @@ def run(action, ips, options, emit, cancel):
     before = {ip: {} for ip in targets}
     after = {ip: {} for ip in targets}
     latest = {ip: {} for ip in targets}
+    wanted = {name: (code, label) for _, name, code, label in packages}
 
     def display(versions):
         if len(packages) == 1:
@@ -127,6 +142,11 @@ def run(action, ips, options, emit, cancel):
     def version(ip, name, current):
         value = f"{current[1] or '名称未知'} ({current[0]})" if current else "未安装"
         data = tool.details[ip]
+        if tool.check_only:
+            data["comparisons"] = {
+                **data.get("comparisons", {}),
+                name: dict(version=value, relation=_relation(current, *wanted[name])),
+            }
         # A reconnect during preflight can re-read the same package before submission.
         if name not in before[ip]:
             before[ip][name] = value

@@ -357,6 +357,10 @@ class Installation:
                 try:
                     self.check_space(ip, self.files[path][0], record_space)
                 except _Retry as err:
+                    # Discard only this package's old classification until the next read succeeds.
+                    if self.check_only and "comparisons" in self.details[ip]:
+                        previous = self.details[ip]["comparisons"]
+                        self.details[ip]["comparisons"] = {k: v for k, v in previous.items() if k != name}
                     reason = "安装预检连接中断 " + str(err)
                     if preflight_retries >= 3:
                         record_space(reason, issue=True)

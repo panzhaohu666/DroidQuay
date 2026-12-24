@@ -6,8 +6,12 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>DroidQuay</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="columns.css">
   <script defer src="model.js"></script>
+  <script defer src="columns.js"></script>
   <script defer src="icons.js"></script>
+  <script defer src="applications.js"></script>
+  <script defer src="desktop.js"></script>
   <script defer src="app.js"></script>
 </head>
 <body>
@@ -27,6 +31,8 @@
     <footer id="footer"></footer>
   </main>
   <dialog id="dialog"></dialog>
+  <div id="deviceMenu" role="group" aria-label="单台设备操作" hidden></div>
+  <div id="dropHint" hidden>松开以读取 APK 版本，不会自动安装</div>
   <div id="toast" role="status" hidden></div>
 </body>
 </html>

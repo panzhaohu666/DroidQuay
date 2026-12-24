@@ -74,6 +74,37 @@ class Jobs(unittest.TestCase):
         self.assertIsInstance(metadata["stamp"], str)
         self.assertTrue(metadata["stamp"])
 
+    def test_read_only_comparison_includes_version_code_and_name(self):
+        for installed, relation in (
+            (None, "missing"),
+            ((30, "9.0"), "older"),
+            ((31, "2.3.10"), "older"),
+            ((31, "2.4.0"), "current"),
+            ((31, "2.4"), "unknown"),
+            ((31, "alpha"), "unknown"),
+            ((31, "2.10"), "newer"),
+            ((32, "1"), "newer"),
+            ((2**55, "1"), "newer"),
+        ):
+            with self.subTest(installed=installed), patch.object(Installation, "version", return_value=installed):
+                self.task("check")
+                row = self.events[-1][3]["comparisons"]["org.example.app"]
+                self.assertEqual(row["relation"], relation)
+                if installed:
+                    self.assertIn(str(installed[0]), row["version"])
+        self.assertFalse(any("install" in cmd for cmd in self.calls))
+
+    def test_partial_read_does_not_fabricate_missing_packages(self):
+        second = self.directory / "second.apk"
+        second.write_bytes(apk(manifest(package="org.example.new", ver="2.4")).getvalue())
+        self.options["packages"] = jobs.inspect_apks([str(self.apk), str(second)])
+        with patch.object(Installation, "version", side_effect=[None, OSError("unavailable")]):
+            self.assertEqual(self.task("check")[HOST][0], "fail")
+        results = self.events[-1][3]["comparisons"]
+        self.assertEqual(list(results), ["org.example.app"])
+        self.assertEqual(results["org.example.app"]["relation"], "missing")
+        self.assertFalse(any("install" in cmd for cmd in self.calls))
+
     def test_long_version_code_survives_desktop_json_roundtrip(self):
         self.apk.write_bytes(apk(manifest(major=1 << 21)).getvalue())
         metadata = jobs.inspect_apks([str(self.apk)])

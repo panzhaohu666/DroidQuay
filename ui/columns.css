@@ -1,0 +1,85 @@
+.device-columns {
+  table-layout: fixed;
+  min-width: 906px;
+}
+.device-columns th:first-child {
+  width: 48px;
+}
+.device-columns th:nth-child(3) {
+  width: 144px;
+}
+.device-columns th:nth-child(5) {
+  width: 126px;
+}
+.device-columns th:nth-child(6) {
+  width: 144px;
+}
+.device-columns:not(.sized) th:last-child {
+  width: 196px;
+}
+.device-columns td:not(:last-child) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.device-columns .ellipse {
+  max-width: 100%;
+}
+.device-columns th button {
+  height: auto;
+  padding: 0;
+  gap: 5px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font-weight: inherit;
+}
+.device-columns th button:hover,
+.device-columns th[aria-sort] button {
+  color: var(--accent);
+}
+.device-columns [data-sort]::after {
+  content: "↕";
+  opacity: 0.55;
+}
+.device-columns th[aria-sort="ascending"] [data-sort]::after {
+  content: "↑";
+  opacity: 1;
+}
+.device-columns th[aria-sort="descending"] [data-sort]::after {
+  content: "↓";
+  opacity: 1;
+}
+.device-columns [data-resize] {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 12px;
+  display: grid;
+  place-items: center;
+  touch-action: none;
+  cursor: col-resize;
+}
+.device-columns [data-resize]::before {
+  content: "";
+  width: 2px;
+  height: 16px;
+  border-radius: 2px;
+  background: var(--line);
+}
+.device-columns [data-resize]:is(:hover, :focus-visible)::before {
+  height: 24px;
+  background: var(--accent);
+}
+.device-columns th .columns-reset {
+  margin-left: 18px;
+  font-size: 12px;
+  color: var(--accent);
+}
+.device-columns th .columns-reset[hidden] {
+  display: none;
+}
+.column-drag,
+.column-drag * {
+  cursor: col-resize;
+  user-select: none;
+}
