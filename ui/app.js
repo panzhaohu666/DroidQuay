@@ -57,6 +57,7 @@ let watchStarting = false,
   watchTimer;
 let page = "home",
   state,
+  panelTargets = null,
   tab = null,
   packages = [],
   checked = null,
@@ -131,6 +132,7 @@ function dismiss() {
   $("dialog").close();
   dialogAction = null;
   appIntent = null;
+  panelTargets = null;
 }
 function selectOnly(ips) {
   const changed = ids().slice().sort().join(",") !== ips.slice().sort().join(",");
@@ -138,6 +140,7 @@ function selectOnly(ips) {
   for (const ip of ips) if (device(ip)) selected.add(ip);
   if (changed) {
     appIntent = null;
+    panelTargets = null;
     if (state?.job?.action !== "apps") clearInventory();
     browse = null;
     dir = "/sdcard/";
@@ -146,6 +149,7 @@ function selectOnly(ips) {
 function go(key) {
   hideDeviceMenu();
   appIntent = null;
+  panelTargets = null;
   page = key;
   tab = null;
   $("page").scrollTop = 0;
@@ -211,7 +215,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.4.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.0</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -293,7 +297,7 @@ function paintDevices() {
   const off = !selected.size || !!state.job;
   $("selection").innerHTML =
     `<span>共 ${ds.length} 台　<b>已选 ${selected.size} 台</b></span><div class="actions">
-   ${btn("health", "体检", "pulse", "", off)}${btn("screenshot", "截图", "photo", "", off)}${btn("more", "更多操作", "arrow", "", off)}${btn("go", "安装 APK", "package", "primary", off, "apk")}</div>`;
+   ${btn("health", "体检", "pulse", "", off)}${btn("screenshot", "截图", "photo", "", off)}${btn("panels", "班牌管理", "device", "", off || state.demo)}${btn("more", "更多操作", "arrow", "", off)}${btn("go", "安装 APK", "package", "primary", off, "apk")}</div>`;
 }
 
 function targetCard() {
@@ -433,6 +437,13 @@ async function openReport(path) {
   );
 }
 function taskVersion(job, data) {
+  if (data.panel) {
+    const fields = { power: "屏幕", brightness: "亮度", volume: "音量", timeout: "休眠" };
+    const readings = Object.entries(fields)
+      .filter(([key]) => job.action === "panelStatus" || data.panel[key])
+      .map(([key, label]) => label + "　" + e(data.panel[key] || "未知"));
+    return readings.join("<br>") || "—";
+  }
   if (job.action === "install" && data.beforeVersion)
     return e(data.beforeVersion) + "<br><b>" + e(data.afterVersion || (data.installAttempts ? "未回读" : "未提交")) + "</b>";
   if (data.userId != null && data.versionCode != null)
@@ -451,20 +462,50 @@ function tasks() {
   const skip = rows.filter(([, r]) => r.state === "skip").length;
   const planning = job.action === "appPlan";
   const appTask = planning || Object.hasOwn(appActions, job.action);
+  const panelTask = Object.hasOwn(panelActions, job.action);
+  const summary = job.action === "panelStatus" && Model.panelSummary(job.rows);
+  const issues = new Set(summary ? summary.issues : []);
+  function statusPill(ip, row) {
+    if (row.state === "ok" && issues.has(ip)) return '<span class="pill bad">部分未知</span>';
+    const color = row.state === "ok" ? "good" : row.state === "fail" ? "bad" : "blue";
+    return `<span class="pill ${color}">${e(row.data.stage || stateText[row.state])}</span>`;
+  }
+  const summaryButton = !job.end
+    ? btn("cancel", "停止任务", "end", "danger")
+    : summary
+      ? btn("panelIssues", "选中异常设备", "", "", !!state.job || !summary.issues.length, job.id)
+      : failed.length
+        ? btn("failed", "选中未完成设备", "", "", false, job.id)
+        : "";
+  const totals = summary
+    ? `<span class="pill good">读取完整 ${summary.complete}</span>
+       <span class="pill ${summary.partial ? "bad" : "neutral"}">部分未知 ${summary.partial}</span>
+       <span class="pill bad">失败或停止 ${summary.failed}</span>`
+    : `<span class="pill good">${planning ? "预检通过" : job.action === "check" ? "待安装" : "成功"} ${ok}</span>${appTask || panelTask ? "" : `<span class="pill neutral">已达标 ${skip}</span>`}<span class="pill bad">${planning ? "已排除" : "失败或停止"} ${failed.length}</span>`;
+  const reading =
+    appTask || job.action === "timedReboot"
+      ? "用户 / 版本码"
+      : panelTask
+        ? "班牌状态"
+        : job.action === "install"
+          ? "安装前 / 回读"
+          : "读取版本";
   return `<div class="taskgrid"><div class="history box">${list.map((j) => `<button class="${j === job ? "chosen" : ""}" data-action="tab" data-arg="${e(j.id)}"><b>${e(j.title)}</b> · ${Object.keys(j.rows).length} 台<small>${clock(j.start)} ${j.recovered ? "中断恢复" : j.end ? "" : "进行中"}</small></button>`).join("")}</div>
     <div class="box panel"><div class="progress"><div class="spread"><h2>${e(job.title)}　${count} / ${rows.length}</h2>
-    <span>${!job.end ? btn("cancel", "停止任务", "end", "danger") : failed.length ? btn("failed", "选中未完成设备", "", "", false, job.id) : ""}</span></div>
+    <span>${summaryButton}</span></div>
     <progress max="${rows.length}" value="${count}"></progress>
-    <div class="row"><span class="pill good">${planning ? "预检通过" : job.action === "check" ? "待安装" : "成功"} ${ok}</span>${appTask ? "" : `<span class="pill neutral">已达标 ${skip}</span>`}<span class="pill bad">${planning ? "已排除" : "失败或停止"} ${failed.length}</span></div>
+    <div class="row">${totals}</div>
+    ${summary && summary.issues.length ? "<p>异常设备包含部分未知、读取失败和已停止的设备。选中后可在设备总览核对名单。</p>" : ""}
+    ${job.action === "timedReboot" && job.dueAt ? `<p>计划重启时间　${clock(job.dueAt)}${job.end ? "" : "　请保持电脑唤醒和程序运行。"}</p>` : ""}
     ${planning ? "<p>本记录仅包含只读预检。请在应用管理页重新预检并确认，无法从历史记录直接执行。</p>" : ""}
     ${job.recovered ? "<p>已恢复中断前的记录。待核实设备请先使用「只查版本与空间」，程序不会自动重装。</p>" : ""}
     ${job.target ? `<p class="wrap">${e(job.target)}</p>` : ""}</div>
     ${table(
-      ["设备", "阶段", appTask ? "用户 / 版本码" : job.action === "install" ? "安装前 / 回读" : "读取版本", "用时", "详情"],
+      ["设备", "阶段", reading, "用时", "详情"],
       rows
         .map(
           ([ip, r]) => `<tr>
-     <td class="path">${e(ip)}</td><td><span class="pill ${r.state === "ok" ? "good" : r.state === "fail" ? "bad" : "blue"}">${e(r.data.stage || stateText[r.state])}</span></td>
+     <td class="path">${e(ip)}</td><td>${statusPill(ip, r)}</td>
      <td class="wrap">${taskVersion(job, r.data)}</td><td class="nowrap">${r.start && r.data.stage !== "待核实" ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
      <td class="wrap">${e(r.message)}${preflightLine(r.data)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
         )
@@ -502,7 +543,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.4.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.5.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -565,6 +606,108 @@ function more(ips) {
       `<div class="dialog-grid">${actions.map(([a, t, s]) => btn("doMore", t, s, ["reboot", "remove"].includes(a) ? "danger" : "", false, a)).join("")}</div>`,
   );
   $("dialog")._ips = ips;
+}
+const panelActions = {
+  panelStatus: "读取班牌状态",
+  volume: "媒体音量",
+  brightness: "屏幕亮度",
+  timeout: "自动休眠",
+  wake: "亮屏",
+  sleep: "熄屏",
+  timedReboot: "定时重启",
+};
+const sleepTime = (seconds) => (seconds < 60 ? seconds + " 秒" : seconds / 60 + " 分钟");
+function panelDialog() {
+  if (state.demo || state.job || !selected.size || page !== "home") return;
+  panelTargets = ids();
+  const percent = (key, min, hint) =>
+    `<div class="panel-option">
+      <label for="${key}"><b>${panelActions[key]}</b><small>${hint}</small></label>
+      <div class="cols"><input type="number" id="${key}" min="${min}" max="100" value="50">%</div>
+      ${btn(key, "设置" + (key === "volume" ? "音量" : "亮度"))}
+    </div>`;
+  modal(
+    "班牌管理 · " + panelTargets.length + " 台",
+    `<div id="panelOptions">
+      <div class="row">
+        <details class="grow"><summary>查看已选设备</summary>${pickTargets(panelTargets)}</details>
+        ${btn("panelStatus", "读取班牌状态", "pulse", "primary")}
+      </div>
+      <div class="panel-group">
+        ${percent("volume", 0, "按各设备可用档位调整")}
+        ${percent("brightness", 1, "仅手动模式，最低 1%")}
+        <div class="panel-option">
+          <label for="timeout"><b>自动休眠</b><small>屏幕无操作时等待</small></label>
+          <select id="timeout">${Model.panelTimeouts.map((v) => option(v, 300, sleepTime(v))).join("")}</select>
+          ${btn("timeout", "设置休眠")}
+        </div>
+        <div class="panel-option">
+          <div><b>屏幕开关</b><small>亮屏后仍需手动解锁</small></div>
+          ${btn("wake", "亮屏") + btn("sleep", "熄屏")}
+        </div>
+      </div>
+      <div class="panel-group">
+        <div class="panel-option">
+          <label for="timedReboot"><b>定时重启</b><small>仅一次，1 至 1440 分钟</small></label>
+          <div class="cols"><input id="timedReboot" type="number" min="1" max="1440" value="10">分钟后</div>
+          ${btn("timedReboot", "安排重启", "clock", "danger")}
+        </div>
+        <label class="label">重启后启动一次（可选）
+          <input id="restartPackage" placeholder="填写第三方应用包名，留空仅重启" spellcheck="false" autocomplete="off">
+        </label>
+      </div>
+    </div>`,
+  );
+}
+function reviewPanel(action, button) {
+  if (!$("dialog").open || !$("panelOptions")?.contains(button)) return;
+  const ips = panelTargets;
+  const valid = () =>
+    ips?.length &&
+    ips === panelTargets &&
+    !state.demo &&
+    !state.job &&
+    page === "home" &&
+    ips.length === selected.size &&
+    ips.every((ip) => selected.has(ip) && device(ip));
+  if (!valid()) throw Error("设备名单已变化，请重新打开班牌管理。");
+  if (action === "panelStatus") {
+    dismiss();
+    return start(action, ips);
+  }
+  const params = Model.panelParams(action, $(action)?.value, $("restartPackage").value);
+  const { value, restartPackage } = params;
+  const risk = {
+    volume: "将改变媒体播放音量，调高音量可能解除媒体静音。实际音量取决于设备可用档位。",
+    brightness: "仅对手动模式生效。过低的亮度可能导致屏幕难以看清。",
+    timeout: "将改变设备无操作后进入休眠的等待时间，实际效果受应用常亮和系统策略影响。",
+    wake: "将唤醒屏幕，不会解锁设备。",
+    sleep: "屏幕将熄灭，可能中断正在展示的内容或锁定设备。",
+    timedReboot: "到期后分批重启，设备会暂时离线。请保持电脑唤醒和程序运行。等待期间暂停自动刷新并占用任务队列，可在任务中心停止。计划尚未开始且已超时 60 秒，或系统时间偏移超过 60 秒时，将放弃本次计划。",
+  };
+  const detail =
+    action === "timedReboot"
+      ? value + " 分钟后重启一次" +
+        (restartPackage ? "\n重启后启动一次　" + restartPackage : "，仅安排重启")
+      : action === "timeout"
+        ? "无操作 " + sleepTime(value) + " 后休眠"
+        : panelActions[action] + (value === undefined ? "" : "　" + value + "%");
+  function confirm() {
+    if (!$("dialog").open || dialogAction !== confirm) return;
+    const ready = valid();
+    dismiss();
+    if (!ready) throw Error("设备名单已变化，未提交操作。请重新核对。");
+    return start(action, ips, { ...params, confirmed: true });
+  }
+  modal(
+    panelActions[action] + " · 核对 " + ips.length + " 台设备",
+    `<div class="note wrap">${e(detail)}</div>${pickTargets(ips)}
+      <p>${risk[action]}</p>
+      ${restartPackage ? '<div class="notice">到期时逐台核对第三方应用、用户和版本。无法核实时该台不重启。重启后再次核对，仅本次尝试启动。</div>' : ""}`,
+    confirm,
+    action === "timedReboot" ? "确认安排重启" : "确认" + (value == null ? panelActions[action] : "设置"),
+    ["sleep", "timedReboot"].includes(action),
+  );
 }
 function approve(action, ips, params = {}, detail = "") {
   if (!ips.length) throw Error("请先选择设备。");
@@ -702,6 +845,17 @@ async function act(action, arg, button) {
     return;
   }
   if (action === "add") return addDialog();
+  if (action === "panels") return panelDialog();
+  if (Object.hasOwn(panelActions, action)) return reviewPanel(action, button);
+  if (action === "panelIssues") {
+    const j = state.history.find((item) => item.id === arg && item.action === "panelStatus");
+    if (!j?.end || state.job) throw Error("请在班牌状态查询完成后再选择设备。");
+    const ips = Model.panelSummary(j.rows).issues.filter(device);
+    if (!ips.length) throw Error("异常设备已移出名单。");
+    resetFilters();
+    selectOnly(ips);
+    return go("home");
+  }
   if (action === "monitorSetup") {
     const ips = ids();
     if (!ips.length) throw Error("请先勾选设备。");
@@ -1076,6 +1230,7 @@ document.addEventListener("change", (ev) => {
   }
   if (t.id === "all" || t.dataset.check) {
     appIntent = null;
+    panelTargets = null;
     const changed = t.id === "all" ? visible().map((d) => d.ip) : [t.dataset.check];
     for (const ip of changed) t.checked ? selected.add(ip) : selected.delete(ip);
     if (state.job?.action !== "apps") clearInventory();

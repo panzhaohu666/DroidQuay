@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import archives, jobs, extras
+from . import archives, extras, jobs, panels
 from .app_actions import WRITES, validate_package, validate_plan
 from .batch_log import _report_row
 from .media import Sessions
@@ -32,14 +32,24 @@ NAMES = {
     "launch": "批量启动",
     "stopApp": "批量停止",
     "uninstall": "批量卸载",
+    "clearCache": "清理应用缓存",
+    "panelStatus": "班牌状态",
+    "brightness": "调节亮度",
+    "volume": "调节媒体音量",
+    "timeout": "设置休眠时间",
+    "wake": "亮屏",
+    "sleep": "熄屏",
+    "timedReboot": "定时重启",
     "files": "浏览目录",
     "pull": "下载文件",
     "push": "上传文件",
 }
-EXTRA = {"apps", "appPlan", *WRITES, "files", "pull", "push"}
+EXTRA = {"apps", "appPlan", *WRITES, *panels.ACTIONS, "files", "pull", "push"}
 CONFIRM = {
     "install",
     "reboot",
+    "timedReboot",
+    *(set(panels.ACTIONS) - {"panelStatus"}),
     *WRITES,
     "push",
     "pull",
@@ -334,7 +344,7 @@ class Console:
         if action in {"files", "pull"} and len(ips) != 1:
             raise ValueError("请只选一台设备。")
         if (
-            action in {"install", "reboot", "stopApp", "uninstall"}
+            action in {"install", "reboot", "timedReboot", "sleep", "stopApp", "uninstall", "clearCache"}
             and set(ips) & self.screens.snapshot().keys()
         ):
             raise ValueError("请先结束目标设备的投屏或录屏。")
@@ -359,9 +369,23 @@ class Console:
             if action == "appPlan":
                 if req.get("operation") not in WRITES:
                     raise ValueError("请指定要预检的第三方应用操作。")
+                options["operation"] = req["operation"]
                 title = NAMES[req["operation"]] + "预检"
             else:
                 options["expected"] = self._approved_targets(plan, req, ips, options["adb"])
+        if action in panels.ACTIONS:
+            options["value"] = req.get("value")
+            target = panels.validate(action, options["value"])
+        if action == "timedReboot":
+            minutes = req.get("value")
+            if type(minutes) is not int or not 1 <= minutes <= 1440:
+                raise ValueError("重启延迟须为 1 到 1440 的整数分钟。")
+            options["dueAt"] = now + minutes * 60
+            options["deadline"] = time.monotonic() + minutes * 60
+            target = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(options["dueAt"])) + " 单次重启"
+            if "restartPackage" in req:
+                options["restartPackage"] = validate_package(req["restartPackage"])
+                target += "，恢复后启动 " + options["restartPackage"]
         job = dict(
             id=uuid.uuid4().hex[:12],
             title=title,
@@ -372,6 +396,10 @@ class Console:
         )
         if action == "appPlan":
             job["operation"] = req["operation"]
+        if action == "timedReboot":
+            job["dueAt"] = options["dueAt"]
+            for row in job["rows"].values():
+                row["message"] = "等待计划时间，尚未发送重启。"
         snapshot = copy.deepcopy(job)
         if action == "install":
             try:

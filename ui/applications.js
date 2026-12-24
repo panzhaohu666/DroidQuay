@@ -8,7 +8,7 @@ let appView = "list",
 let inventoryJob = null;
 let appIntent = null;
 const inventories = new Map();
-const appActions = { launch: "批量启动", stopApp: "批量停止", uninstall: "批量卸载" };
+const appActions = { launch: "批量启动", stopApp: "批量停止", clearCache: "批量清缓存", uninstall: "批量卸载" };
 const relations = {
   "": "全部",
   missing: "未安装",
@@ -56,6 +56,7 @@ function reviewAppPlan(job) {
   const risk = {
     launch: "将在可执行设备上打开应用，可能切换当前画面。",
     stopApp: "将在可执行设备上强制停止应用。未保存的数据可能丢失。",
+    clearCache: "只清理缓存，保留应用数据。设备必须明确支持 --cache-only。成功表示系统已确认，应用可能重新生成缓存。",
     uninstall: "将卸载可执行设备上对应用户的应用，并删除该用户的应用数据。此操作不可撤销。",
   };
   const row = ({ ip, userId, versionCode, reason }) =>
@@ -183,7 +184,7 @@ function applicationsPage() {
   <section class="box row app-controls">
     <input class="grow" id="pkg" aria-label="操作的第三方应用包名" placeholder="从清单选用或填写应用包名" value="${e(selectedApp)}" ${planning ? "readonly" : ""}>
     ${planning ? `<span class="watch-note" role="status">${e(state.job.title)}中…</span>` : ""}
-    ${btn("launch", appActions.launch, "play", "", off)}${btn("stopApp", appActions.stopApp, "end", "", off)}${btn("uninstall", appActions.uninstall, "trash", "danger", off)}
+    <div class="actions">${btn("launch", appActions.launch, "play", "", off)}${btn("stopApp", appActions.stopApp, "end", "", off)}${btn("clearCache", "清缓存", "", "", off)}${btn("uninstall", appActions.uninstall, "trash", "danger", off)}</div>
   </section>`
   );
 }

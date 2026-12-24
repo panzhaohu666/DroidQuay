@@ -2,9 +2,11 @@
 
 import hashlib
 import threading
+import time
 from pathlib import Path
 
 from .apkmeta import read_apk
+from .app_actions import validate_package
 from .install_core import Installation, _file_identity, _numeric_release
 from .operations import DeviceOps, _ops_targets
 
@@ -74,13 +76,26 @@ def _relation(current, code, label):
     return "older" if installed < target else "newer"
 
 
+def wait_for_reboot(due, deadline, cancel):
+    """Wait for a single foreground task. Do not make up a missed maintenance window."""
+    while not cancel.is_set():
+        wall = due - time.time()
+        elapsed = deadline - time.monotonic()
+        if min(wall, elapsed) < -60 or abs(wall - elapsed) > 60:
+            return False
+        if max(wall, elapsed) <= 0:
+            return True
+        cancel.wait(min(2, max(wall, elapsed)))
+    return False
+
+
 def run(action, ips, options, emit, cancel):
     """Emit (ip, state, message, data) and return a per-device result map.
 
     Input errors raise ValueError before device access. Progress and terminal
     callbacks may originate on different workers, but are serialized here.
     """
-    if not isinstance(action, str) or action not in (*DeviceOps.limits, "check", "install"):
+    if not isinstance(action, str) or action not in (*DeviceOps.limits, "timedReboot", "check", "install"):
         raise ValueError("未知设备任务。")
     if not isinstance(ips, (list, tuple, str)) or not isinstance(options, dict):
         raise ValueError("请核对目标设备与任务选项。")
@@ -108,6 +123,21 @@ def run(action, ips, options, emit, cancel):
                     "cancel": "已停止",
                 }[state]
             emit(ip, state, message, data)
+
+    if action == "timedReboot":
+        package = validate_package(options["restartPackage"]) if "restartPackage" in options else None
+        if not wait_for_reboot(options["dueAt"], options["deadline"], cancel):
+            state, message = (
+                ("cancel", "已取消计划，未发送重启。")
+                if cancel.is_set()
+                else ("fail", "计划已过期或系统时间发生变化，未发送重启。")
+            )
+            for ip in targets:
+                emit(ip, state, message, {})
+            return {ip: (state, message) for ip in targets}
+        tool = DeviceOps(adb, "", notify, cancel)
+        tool.restart_package = package
+        return tool.run("reboot", targets, parallel)
 
     if action in DeviceOps.limits:
         output = options.get("output", "")

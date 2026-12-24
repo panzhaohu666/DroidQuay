@@ -5,7 +5,7 @@ import re
 from .install_core import _Failure, _Stopped, _adb_message, _auth, _transport
 
 
-WRITES = ("launch", "stopApp", "uninstall")
+WRITES = ("launch", "stopApp", "uninstall", "clearCache")
 _PACKAGE = re.compile(r"[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+")
 
 
@@ -85,6 +85,12 @@ def _stopped(text, name, user):
 
 
 def _verify_action(shell, progress, action, name, user, code):
+    if action == "clearCache":
+        # Never substitute an ordinary clear. That would erase the user's app data.
+        receipt = shell("cmd", "package", "clear", "--cache-only", "--user", user, name, timeout=60)
+        if receipt != "Success":
+            raise _Failure("系统未确认缓存清理。")
+        return "系统回执确认已清理缓存"
     if action == "launch":
         result = shell(
             "am",
@@ -160,6 +166,19 @@ def run_app_action(service, ip, action, options):
         return output
 
     name = options["package"]
+    if action == "clearCache" or (action == "appPlan" and options.get("operation") == "clearCache"):
+        service.check()
+        rc, usage = service.command(["-s", ip + ":5555", "shell", "cmd", "package", "help"], 12)
+        service.check()
+        # Some Android releases print the full help and return -1 for a help request.
+        help_text = _adb_message(usage)
+        syntax = [line for line in help_text.splitlines() if line.startswith("clear ")]
+        if (
+            rc not in (0, 255)
+            or syntax != ["clear [--user USER_ID] [--cache-only] PACKAGE"]
+            or re.search(r"(?im)^(?:error|exception|securityexception|failure|permission deni)", help_text)
+        ):
+            raise _Failure("设备未明确支持 --cache-only，仅清缓存不可用，未清理。")
     progress("正在核对 Android 用户、第三方应用包名和版本码。")
     current = _probe(shell, name)
     user, code = current["userId"], current["versionCode"]
@@ -167,7 +186,7 @@ def run_app_action(service, ip, action, options):
         return f"确认第三方应用 {name} · 用户 {user} · 版本码 {code}", current
     if current != options["expected"][ip]:
         raise _Failure("Android 用户或应用版本与预检不一致，未执行操作。")
-    verb = {"launch": "启动", "stopApp": "停止", "uninstall": "卸载"}[action]
+    verb = {"launch": "启动", "stopApp": "停止", "uninstall": "卸载", "clearCache": "清理缓存"}[action]
     progress(f"正在提交{verb}请求 · {name} · 用户 {user} · 版本码 {code}")
     service.check()
     try:

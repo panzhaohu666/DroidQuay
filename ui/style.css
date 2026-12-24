@@ -839,6 +839,55 @@ progress {
 .app-controls input {
   flex-basis: 215px;
 }
+.app-controls .actions {
+  margin-left: auto;
+}
+dialog:has(#panelOptions) {
+  width: min(566px, 93vw);
+}
+#panelOptions,
+.panel-group {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+#panelOptions summary {
+  color: var(--accent);
+  cursor: pointer;
+}
+#panelOptions .targets {
+  margin-top: 8px;
+  max-height: 120px;
+}
+.panel-group {
+  border: 1px solid var(--line);
+  background: var(--soft);
+  border-radius: 11px;
+  padding: 14px;
+}
+.panel-option {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 124px 111px;
+  gap: 12px;
+  align-items: center;
+}
+.panel-option small {
+  display: block;
+}
+.panel-option .cols {
+  gap: 6px;
+  white-space: nowrap;
+}
+.panel-option input {
+  flex: 1;
+  text-align: right;
+}
+.panel-option select {
+  width: 100%;
+}
+dialog:has(#panelOptions) .error:empty {
+  display: none;
+}
 dialog:has(.app-preview) {
   width: min(610px, 93vw);
 }

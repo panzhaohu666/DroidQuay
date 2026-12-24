@@ -71,6 +71,45 @@ const Model = {
       return list.map(({ name, version }) => ({ ip, status: "installed", name, version }));
     });
   },
+  panelTimeouts: [30, 60, 120, 300, 600, 1800, 3600],
+  panelParams(action, raw, pkg = "") {
+    if (["panelStatus", "wake", "sleep"].includes(action)) return {};
+    const value = typeof raw === "string" && /^[0-9]+$/.test(raw) ? Number(raw) : NaN;
+    if (action === "timeout") {
+      if (!this.panelTimeouts.includes(value)) throw Error("请选择有效的休眠时间。");
+      return { value };
+    }
+    if (action === "timedReboot") {
+      if (!(value >= 1 && value <= 1440)) throw Error("重启延迟应为 1 至 1440 的整数分钟。");
+      const restartPackage = pkg.trim();
+      if (restartPackage && !/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(restartPackage))
+        throw Error("请填写一个完整的第三方应用包名，或留空仅重启。");
+      return restartPackage ? { value, restartPackage } : { value };
+    }
+    if (action !== "brightness" && action !== "volume") throw Error("未知班牌操作。");
+    const min = action === "volume" ? 0 : 1;
+    if (!(value >= min && value <= 100)) throw Error("请填写 " + min + " 至 100 的整数百分比。");
+    return { value };
+  },
+  panelSummary(rows) {
+    const summary = { complete: 0, partial: 0, failed: 0, issues: [] };
+    for (const [ip, row] of Object.entries(rows)) {
+      if (row.state === "fail" || row.state === "cancel") summary.failed++;
+      else if (row.state === "ok") {
+        const known = ["volume", "brightness", "timeout", "power"].every((key) => {
+          const reading = row.data?.panel?.[key];
+          return typeof reading === "string" && reading.trim() && !reading.includes("未知");
+        });
+        if (known && !row.data?.partial) {
+          summary.complete++;
+          continue;
+        }
+        summary.partial++;
+      } else continue;
+      summary.issues.push(ip);
+    }
+    return summary;
+  },
   appPreview(job, request, ips, target) {
     if (
       job.action !== "appPlan" ||
@@ -79,7 +118,7 @@ const Model = {
       !job.id ||
       job.id !== request.id ||
       !Number.isFinite(job.end) ||
-      !["launch", "stopApp", "uninstall"].includes(job.operation) ||
+      !["launch", "stopApp", "clearCache", "uninstall"].includes(job.operation) ||
       job.operation !== request.operation ||
       !target ||
       job.target !== target ||

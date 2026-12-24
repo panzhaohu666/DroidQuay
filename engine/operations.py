@@ -10,6 +10,7 @@ import time
 import zlib
 from collections import deque
 
+from .app_actions import run_app_action
 from .install_core import (
     Installation,
     _adb_message,
@@ -114,6 +115,7 @@ class DeviceOps(Installation):
         super().__init__(adb, emit, cancel, interval=3, ready_timeout=18)
         self.output_dir = os.path.abspath(output_dir)
         self.recovery_timeout = 180
+        self.restart_package = None
 
     def run(self, action, ips, parallel):
         if action not in self.limits:
@@ -163,6 +165,8 @@ class DeviceOps(Installation):
             self.check()
         self.check()
         if action == "reboot":
+            if self.restart_package:
+                return self._reboot_and_launch(ip)
             return self._reboot(ip)
         if action == "health":
             return self._health(ip)
@@ -332,6 +336,23 @@ class DeviceOps(Installation):
             boot = ""
         uptime = re.match(r"^([0-9]+(?:\.[0-9]+)?)(?:\s|$)", read("/proc/uptime"))
         return boot.lower(), float(uptime.group(1)) if uptime else None
+
+    def _reboot_and_launch(self, ip):
+        options = {"package": self.restart_package}
+        self.stage(ip, "重启前检查", "正在核对第三方应用，未确认前不会重启。")
+        try:
+            _, expected = run_app_action(self, ip, "appPlan", options)
+        except (_Failure, OSError) as exc:
+            raise _Failure(f"应用预检失败，未重启。{exc}") from exc
+        self._reboot(ip)
+        self.stage(ip, "重启后启动", "已确认重启，正在复核应用和用户。")
+        options["expected"] = {ip: expected}
+        try:
+            message, data = run_app_action(self, ip, "launch", options)
+        except (_Failure, OSError) as exc:
+            raise _Failure(f"已重启，未确认指定应用启动。{exc}") from exc
+        self.details[ip].update(data)
+        return "已重启，" + message
 
     def _reboot(self, ip):
         before, old_uptime = self._boot_marker(ip, time.monotonic() + 10)

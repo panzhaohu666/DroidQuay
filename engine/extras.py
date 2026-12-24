@@ -10,6 +10,7 @@ import tempfile
 import time
 import uuid
 
+from . import panels
 from .app_actions import WRITES, run_app_action, third_party, validate_package, validate_plan
 from .install_core import Installation, _Failure, _Stopped, _adb_message, _summary
 from .operations import _ops_targets
@@ -103,6 +104,8 @@ def _operation(service, ip, action, options):
 
     if action == "appPlan" or action in WRITES:
         return run_app_action(service, ip, action, options)
+    if action in panels.ACTIONS:
+        return panels.run_panel(service, ip, action, options)
     if action == "apps":
         text = shell("pm", "list", "packages", "-3", "--show-versioncode", "--user", "current")
         packages = third_party(text)
@@ -175,7 +178,7 @@ def _operation(service, ip, action, options):
 
 def run_extra(action, ips, options, emit, cancel):
     """Validate the entire request before dispatching any per-device work."""
-    if action not in ("apps", "appPlan", *WRITES, "files", "push", "pull"):
+    if action not in ("apps", "appPlan", *WRITES, *panels.ACTIONS, "files", "push", "pull"):
         raise ValueError("不支持的操作。")
     targets = _ops_targets(ips)
     opts = dict(options)
@@ -186,6 +189,8 @@ def run_extra(action, ips, options, emit, cancel):
         validate_package(opts.get("package"))
     if action in WRITES:
         opts["expected"] = validate_plan(targets, opts.get("expected"))
+    if action in panels.ACTIONS:
+        panels.validate(action, opts.get("value"))
     if action in ("files", "push", "pull"):
         path = _shared(opts.get("remote", "/sdcard/" if action == "files" else ""))
         if action == "push":
@@ -222,6 +227,8 @@ def run_extra(action, ips, options, emit, cancel):
             message = "已停止。已提交的操作或部分上传文件请在终端核实。"
             if action == "appPlan" or action in WRITES:
                 message = str(exc) or "已停止，未提交应用操作。"
+            if action in panels.ACTIONS:
+                message = str(exc) or "已停止，未提交班牌设置。"
             emit(ip, "cancel", message, {})
         except (_Failure, OSError, ValueError) as exc:
             emit(ip, "fail", str(exc), {})
