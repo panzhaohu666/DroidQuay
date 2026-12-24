@@ -215,7 +215,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.0</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.1</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -401,7 +401,8 @@ function refreshDetail() {
   const stages = logs
     .map((l) => `<div><small>${clock(l.time)}</small><div class="wrap">${e(l.message)}</div></div>`)
     .join("");
-  target.innerHTML = `<div class="spread"><b>${e(job.title)}</b><span class="pill ${row.state === "fail" ? "bad" : "blue"}">${e(d.stage || stateText[row.state])}</span></div>
+  const partial = job.action === "panelStatus" && Model.partialPanel(row);
+  target.innerHTML = `<div class="spread"><b>${e(job.title)}</b><span class="pill ${partial || row.state === "fail" ? "bad" : "blue"}">${partial ? "部分未知" : e(d.stage || stateText[row.state])}</span></div>
     ${job.action === "install" && d.installAttempts != null ? `<div class="note wrap">安装前　${e(d.beforeVersion || "未读取")}<br>回读结果　${e(d.afterVersion || (d.installAttempts ? "未回读" : "未提交"))}<br>安装尝试　${d.installAttempts} 次</div>` : d.version ? `<div class="note wrap">读取版本　${e(d.version)}</div>` : ""}
     ${preflightLine(d)}
     <div class="spread"><b>过程记录</b><small>最近 40 条</small></div>
@@ -413,10 +414,11 @@ function refreshDetail() {
 async function openReport(path) {
   const report = await call("readReport", { path });
   const ips = report.failed.filter((ip) => device(ip));
+  const hasPartial = report.rows.some((row) => row.result === "部分未知");
   modal(
     report.title + " · " + report.date,
     `<small class="wrap">${e(report.path)}</small>
-    <div class="note">共 ${report.rows.length} 台，失败或已停止 ${report.failed.length} 台，仍在名单中 ${ips.length} 台。选中后请核对地址，不会自动运行。</div>
+    <div class="note">共 ${report.rows.length} 台，${hasPartial ? "部分未知、失败或已停止" : "失败或已停止"} ${report.failed.length} 台，仍在名单中 ${ips.length} 台。选中后请核对地址，不会自动运行。</div>
     <div class="timeline">${report.rows
       .map(
         (r) => `<div><div class="spread"><b class="path">${e(r.ip)}</b>
@@ -433,7 +435,7 @@ async function openReport(path) {
           go("home");
         }
       : null,
-    "选中未完成的 " + ips.length + " 台",
+    (hasPartial ? "选中异常设备 " : "选中未完成的 ") + ips.length + " 台",
   );
 }
 function taskVersion(job, data) {
@@ -543,7 +545,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.5.0 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.5.1 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {

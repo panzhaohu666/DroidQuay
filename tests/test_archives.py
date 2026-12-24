@@ -142,6 +142,7 @@ class ArchiveTest(unittest.TestCase):
 
     def test_bad_row_never_returns_partial_targets(self):
         for bad in [
+            result("192.0.2.2", "部分未知"),
             result("192.0.2.900", "失败"),
             result("192.0.2.2", "无效状态"),
             result("192.0.2.2", "失败", "2026-01-03 01:02:03"),
@@ -153,6 +154,23 @@ class ArchiveTest(unittest.TestCase):
                 path = self.write(self.root, "bad.csv", [result(), bad])
                 with self.assertRaisesRegex(ValueError, "第 3 行"):
                     self.api.read_report(path)
+
+    def test_legacy_panel_report_recovers_unknown_readings_without_rewriting(self):
+        header = HEADER + ["安装前版本", "安装后回读版本", "安装尝试次数", "失败详情", "安装预检", "重连次数"]
+        detail = "用户 0 · 媒体音量 0%、亮度 自动 33%、休眠 120 秒、屏幕 熄屏"
+        old = ["班牌状态", DATE, IP, "成功", "读取班牌状态", "", "2", detail] + [""] * 6
+        for field in ("0%", "自动 33%", "120 秒", "熄屏"):
+            row = old.copy()
+            row[7] = detail.replace(field, "未知")
+            path = self.write(self.root, "panel.csv", [row], header)
+            original = path.read_bytes()
+            report = self.api.read_report(path)
+            self.assertEqual(report["rows"][0]["result"], "部分未知")
+            self.assertEqual(report["failed"], [IP])
+            self.assertEqual(path.read_bytes(), original)
+        self.assertFalse(self.api.read_report(self.write(self.root, "panel.csv", [old], header))["failed"])
+        row[0] = "安装应用"
+        self.assertFalse(self.api.read_report(self.write(self.root, "install.csv", [row], header))["failed"])
 
     def test_reject_wrong_header_empty_and_damaged_files(self):
         for data in [

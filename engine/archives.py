@@ -27,6 +27,8 @@ _BATCH = (
     "详情",
 )
 _RESULTS = {"待安装", "已达标", "成功", "失败", "已停止"}
+PARTIAL_PANEL = "部分未知"
+NEEDS_REVIEW = {"失败", "已停止", PARTIAL_PANEL}
 
 
 def _local(value):
@@ -74,7 +76,15 @@ def _parse(text, path):
         if (row["任务"], row["开始时间"]) != (title, date):
             raise ValueError(f"CSV 第 {number} 行与首行任务不一致。")
         result = row["结果"]
-        if result not in _RESULTS and not (header == _BATCH and result == "未完成"):
+        panel = header == _CURRENT and title == "班牌状态"
+        if panel and result == "成功" and "未知" in row["详情"]:
+            # v1.5.0 recorded partial reads as successful. Leave the file intact.
+            result = PARTIAL_PANEL
+        if not (
+            result in _RESULTS
+            or (panel and result == PARTIAL_PANEL)
+            or (header == _BATCH and result == "未完成")
+        ):
             raise ValueError(f"CSV 第 {number} 行结果无效。")
         try:
             ip = _ops_targets([row["IP"]])[0]
@@ -83,7 +93,7 @@ def _parse(text, path):
         if ip in seen:
             raise ValueError(f"CSV 第 {number} 行设备 IP 重复。")
         seen.add(ip)
-        if result in ("失败", "已停止"):
+        if result in NEEDS_REVIEW:
             failed.append(ip)
         rows.append(
             dict(

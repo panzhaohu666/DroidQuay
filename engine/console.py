@@ -572,7 +572,10 @@ class Console:
                 )
             )
             for ip, row in job["rows"].items():
-                if row["state"] in ("fail", "cancel"):
+                result = labels[row["state"]]
+                if job["action"] == "panelStatus" and row["state"] == "ok" and row["data"].get("partial"):
+                    result = archives.PARTIAL_PANEL
+                if result in archives.NEEDS_REVIEW:
                     failed.append(ip)
                 fp.write(
                     _report_row(
@@ -582,7 +585,7 @@ class Console:
                                 "%Y-%m-%d %H:%M:%S", time.localtime(job["start"])
                             ),
                             ip,
-                            labels[row["state"]],
+                            result,
                             job["target"],
                             row["data"].get("version", row["data"].get("versionCode", "")),
                             round(row["end"] - row["start"], 2),

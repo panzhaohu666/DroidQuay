@@ -56,6 +56,23 @@ test("panel summary selects unreadable measurements and failures, ignoring valid
   });
 });
 
+test("panel details and totals agree on partial readings without changing other outcomes", () => {
+  const panel = { volume: "0%", brightness: "自动 30%", timeout: "1 分钟", power: "熄屏" };
+  for (const [state, data, partial] of [
+    ["ok", { panel }, false],
+    ["ok", { partial: true, panel }, true],
+    ["ok", { panel: { ...panel, timeout: "未知" } }, true],
+    ["ok", {}, true],
+    ["cancel", {}, false],
+    ["fail", {}, false],
+    ["running", {}, false],
+  ]) {
+    const row = { state, data };
+    assert.equal(model.partialPanel(row), partial);
+    assert.equal(model.panelSummary({ row }).partial, Number(partial));
+  }
+});
+
 test("cache clearing uses its own reviewed app plan with no uninstall input or ineligible targets", () => {
   const ips = ["192.0.2.8", "192.0.2.9"];
   const target = "org.example.panel";

@@ -91,16 +91,19 @@ const Model = {
     if (!(value >= min && value <= 100)) throw Error("请填写 " + min + " 至 100 的整数百分比。");
     return { value };
   },
+  partialPanel(row) {
+    if (row.state !== "ok") return false;
+    return !!row.data?.partial || ["volume", "brightness", "timeout", "power"].some((key) => {
+      const reading = row.data?.panel?.[key];
+      return typeof reading !== "string" || !reading.trim() || reading.includes("未知");
+    });
+  },
   panelSummary(rows) {
     const summary = { complete: 0, partial: 0, failed: 0, issues: [] };
     for (const [ip, row] of Object.entries(rows)) {
       if (row.state === "fail" || row.state === "cancel") summary.failed++;
       else if (row.state === "ok") {
-        const known = ["volume", "brightness", "timeout", "power"].every((key) => {
-          const reading = row.data?.panel?.[key];
-          return typeof reading === "string" && reading.trim() && !reading.includes("未知");
-        });
-        if (known && !row.data?.partial) {
+        if (!this.partialPanel(row)) {
           summary.complete++;
           continue;
         }
