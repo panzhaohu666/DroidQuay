@@ -10,7 +10,7 @@ from engine.install_core import Installation
 from test_jobs_support import scratch
 
 
-A, B, C = "192.0.2.41", "192.0.2.42", "192.0.2.43"
+A, B, C = "10.0.2.41", "10.0.2.42", "10.0.2.43"
 LIST = (
     "shell",
     "pm",

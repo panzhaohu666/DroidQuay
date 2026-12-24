@@ -10,7 +10,7 @@ from engine.operations import DeviceOps
 from test_jobs_support import scratch
 
 
-IP = "192.0.2.30"
+IP = "10.0.2.30"
 PKG = "org.example.board"
 HELP = "  clear [--user USER_ID] [--cache-only] PACKAGE"
 PROBE = [(0, "10"), (0, "package:" + PKG + " versionCode:37"), (0, "10")]

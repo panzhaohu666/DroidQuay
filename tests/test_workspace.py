@@ -8,7 +8,7 @@ from engine.console import Console
 from test_apkmeta import apk, manifest
 from test_jobs_support import scratch
 
-A, B = "192.0.2.15", "192.0.2.16"
+A, B = "10.0.2.15", "10.0.2.16"
 
 
 class Workspace(unittest.TestCase):

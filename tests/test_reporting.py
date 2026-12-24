@@ -8,7 +8,7 @@ from unittest.mock import patch
 from engine.console import Console
 from test_jobs_support import scratch
 
-A, B = "192.0.2.21", "192.0.2.22"
+A, B = "10.0.2.21", "10.0.2.22"
 
 
 class Reporting(unittest.TestCase):

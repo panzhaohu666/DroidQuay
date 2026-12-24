@@ -49,7 +49,7 @@ class Fleet(unittest.TestCase):
         self.addCleanup(self.release.set)
 
     def configure(self, count, parallel):
-        self.ips = [f"192.0.2.{i}" for i in range(1, count + 1)]
+        self.ips = [f"10.0.2.{i}" for i in range(1, count + 1)]
         (
             self.offline,
             self.denied,

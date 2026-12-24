@@ -6,10 +6,18 @@ import json
 import os
 import re
 import time
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 
 from .operations import _ops_targets
 from .xlsx import IP_HEADERS, read_xlsx
+
+# is_private also covers special-purpose addresses outside RFC 1918.
+_DEVICE_NETWORKS = (
+    IPv4Network("10.0.0.0/8"),
+    IPv4Network("172.16.0.0/12"),
+    IPv4Network("192.168.0.0/16"),
+)
 
 
 def line(value, limit=80):
@@ -44,6 +52,13 @@ def device_rows(text, group):
             entries[ip] = ("", group)
     if not entries:
         raise ValueError("请输入设备 IP。")
+    for ip in entries:
+        address = IPv4Address(ip)
+        if not any(address in network for network in _DEVICE_NETWORKS):
+            raise ValueError(
+                f"{ip} 不在允许的私网范围内，本批未添加。"
+                "仅支持 10.0.0.0/8、172.16.0.0/12 和 192.168.0.0/16。"
+            )
     return [{"ip": ip, "name": n, "group": g} for ip, (n, g) in entries.items()]
 
 

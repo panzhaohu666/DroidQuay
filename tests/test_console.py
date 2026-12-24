@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from engine.console import Console
 
-A, B = "192.0.2.31", "192.0.2.32"
+A, B = "10.0.2.31", "10.0.2.32"
 
 
 class ConsoleTest(unittest.TestCase):
@@ -26,10 +26,54 @@ class ConsoleTest(unittest.TestCase):
     def test_init_empty(self):
         self.assertFalse(self.ask({"cmd": "init"})["devices"])
 
+    def test_add_accepts_all_three_private_ranges_and_normalizes_port(self):
+        ips = [
+            "10.0.0.1", "10.255.255.254",
+            "172.16.0.1", "172.31.255.254",
+            "192.168.0.1", "192.168.255.254",
+        ]
+        rows = self.ask(dict(cmd="add", text="；".join(ips) + " 10.0.0.1:5555"))
+        self.assertEqual([r["ip"] for r in rows], ips)
+
+    def test_add_rejects_non_private_addresses_even_with_default_port(self):
+        for ip in (
+            "8.8.8.8", "9.255.255.255", "11.0.0.0", "172.15.255.255", "172.32.0.0",
+            "192.167.255.255", "192.169.0.0", "100.64.0.1", "100.127.255.254",
+            "169.254.1.1", "127.0.0.1", "192.0.2.1", "198.18.0.1",
+        ):
+            with self.subTest(ip=ip):
+                with self.assertRaisesRegex(ValueError, "私网") as error:
+                    self.ask(dict(cmd="add", text=ip + ":5555"))
+                self.assertIn(ip, str(error.exception))
+        self.assertEqual(self.c.db.devices, {})
+        self.assertFalse(self.c.db.file.exists())
+
+    def test_private_prefix_does_not_override_invalid_ipv4_or_port(self):
+        for address in ("10.0.0.256", "10.01.2.3", "172.16.0.1:5556", "::ffff:10.0.0.1", "10.0.0.0/8"):
+            with self.subTest(address=address), self.assertRaises(ValueError):
+                self.ask(dict(cmd="add", text=address))
+
+    def test_mixed_lists_do_not_partially_update_memory_or_disk(self):
+        expected = self.ask(dict(cmd="add", text="10.0.0.8", group="原分组"))
+        saved = self.c.db.file.read_bytes()
+        for name, text in (
+            ("名单.txt", "172.20.1.1, 203.0.113.1, 10.0.0.9"),
+            ("名单.csv", "IP,名称,分组\n10.0.0.9,甲,一楼\n203.0.113.1:5555,乙,二楼"),
+        ):
+            with self.subTest(name=name):
+                path = self.root / name
+                path.write_text(text, encoding="utf-8-sig")
+                preview = self.ask(dict(cmd="readList", path=str(path)))
+                with self.assertRaisesRegex(ValueError, "私网"):
+                    self.ask(dict(cmd="add", text=preview))
+                self.assertEqual(self.ask(dict(cmd="init"))["devices"], expected)
+                self.assertEqual(self.c.db.file.read_bytes(), saved)
+                self.assertFalse(self.events)
+
     def test_import_atomic_dedup_edit_remove(self):
         self.assertEqual([r["ip"] for r in self.add()], [A, B])
         with self.assertRaises(ValueError):
-            self.ask({"cmd": "add", "text": "192.0.2.6;bogus"})
+            self.ask({"cmd": "add", "text": "10.0.2.6;bogus"})
         self.ask({"cmd": "edit", "ip": A, "name": "会议屏", "group": "北楼"})
         self.add()
         saved = Console(self.root, self.events.append).handle({"cmd": "init"})[
@@ -49,7 +93,7 @@ class ConsoleTest(unittest.TestCase):
             dict(action="reboot", ips=[A]),
             dict(action="shell", ips=[B]),
             dict(action="ping", ips=[]),
-            dict(action="health", ips=["192.0.2.88"]),
+            dict(action="health", ips=["10.0.2.88"]),
         ]:
             with self.assertRaises(ValueError):
                 self.ask({"cmd": "run", **req})
@@ -121,7 +165,7 @@ class ConsoleTest(unittest.TestCase):
 
     def test_utf_text_and_csv(self):
         file = self.root / "名单.csv"
-        file.write_text("IP,名称,分组\n192.0.2.5,西大厅,一楼\n", encoding="utf-8-sig")
+        file.write_text("IP,名称,分组\n10.0.2.5,西大厅,一楼\n", encoding="utf-8-sig")
         text = self.ask({"cmd": "readList", "path": str(file)})
         self.assertEqual(self.ask({"cmd": "add", "text": text})[0]["name"], "西大厅")
 
@@ -144,5 +188,5 @@ class ConsoleTest(unittest.TestCase):
 
     def test_bad_csv_cannot_silently_ignore_target(self):
         with self.assertRaises(ValueError):
-            self.ask({"cmd": "add", "text": "IP,名称,分组\n192.0.2.3,Test,A,192.0.2.4"})
+            self.ask({"cmd": "add", "text": "IP,名称,分组\n10.0.2.3,Test,A,10.0.2.4"})
         self.assertEqual(self.ask({"cmd": "init"})["devices"], [])

@@ -1,0 +1,101 @@
+name: Windows Release
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    if: github.ref_type == 'tag' && !github.event.deleted
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out tagged source
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+          architecture: x64
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: "8.0.x"
+
+      - name: Install build and test dependencies
+        run: python -m pip install -r requirements-build.txt
+
+      - name: Run Python tests
+        run: python -B -m unittest discover -s tests -v
+
+      - name: Run UI tests
+        run: node tests/ui.test.js
+
+      - name: Check JavaScript syntax
+        run: node --check ui/app.js
+
+      - name: Build and package Windows x64
+        shell: pwsh
+        run: |
+          $name = "DroidQuay-$($env:GITHUB_REF_NAME.Substring(1))-win-x64"
+          $out = Join-Path $PWD "dist/$name"
+          .\build.ps1 -OutputDir $out
+          Copy-Item -LiteralPath CHANGELOG.md -Destination $out
+          New-Item -ItemType Directory -Path "$out/docs" | Out-Null
+          Copy-Item -LiteralPath docs/acceptance.md -Destination "$out/docs"
+
+          $zip = "$out.zip"
+          [IO.Compression.ZipFile]::CreateFromDirectory($out, $zip, 'Optimal', $true)
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name.zip`n" | Set-Content -LiteralPath dist/SHA256SUMS -Encoding ascii -NoNewline
+
+      - uses: actions/upload-artifact@v6
+        with:
+          name: windows-x64
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: windows-x64
+
+      - name: Verify checksum and create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $zip = "DroidQuay-$($tag.Substring(1))-win-x64.zip"
+          $hash = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ((Get-Content -LiteralPath SHA256SUMS -Raw).TrimEnd() -cne "$hash  $zip") {
+            throw "SHA256SUMS does not match $zip"
+          }
+          $notes = @"
+          Windows x64 版请完整解压。需要 .NET 8 Desktop Runtime 和 WebView2，ADB 与 scrcpy 请按 README 单独配置。
+
+          **$zip** 的 SHA-256
+
+              $hash
+          "@
+          gh release create $tag $zip SHA256SUMS --verify-tag --title "DroidQuay $tag" --generate-notes --notes $notes

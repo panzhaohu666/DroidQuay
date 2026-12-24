@@ -8,7 +8,7 @@ from engine.recovery import InstallJournal
 from engine.storage import Registry
 from test_jobs_support import scratch
 
-A, B = "192.0.2.27", "192.0.2.28"
+A, B = "10.0.2.27", "10.0.2.28"
 
 
 class InterruptedInstall(unittest.TestCase):

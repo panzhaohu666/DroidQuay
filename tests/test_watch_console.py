@@ -10,7 +10,7 @@ from engine.install_core import Installation
 from engine import archives
 from test_jobs_support import scratch
 
-A, B = "192.0.2.16", "192.0.2.17"
+A, B = "10.0.2.16", "10.0.2.17"
 
 
 class WatchConsole(unittest.TestCase):

@@ -9,7 +9,7 @@ from engine.console import Console
 from test_jobs_support import scratch
 
 
-A, B, C = "192.0.2.11", "192.0.2.12", "192.0.2.13"
+A, B, C = "10.0.2.11", "10.0.2.12", "10.0.2.13"
 PACKAGE = "org.example.panel"
 TARGETS = {
     A: {"userId": "0", "versionCode": "9007199254740993"},

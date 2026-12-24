@@ -120,7 +120,7 @@ class Jobs(unittest.TestCase):
 
         from engine.console import Console
 
-        devices = [f"192.0.2.{i}" for i in range(11, 21)]
+        devices = [f"10.0.2.{i}" for i in range(11, 21)]
         Path(self.options["adb"]).touch()
         panel = Console(self.directory, self.events.append)
         self.addCleanup(panel.shutdown)

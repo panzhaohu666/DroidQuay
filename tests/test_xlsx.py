@@ -58,15 +58,15 @@ class XlsxTests(unittest.TestCase):
         self.book(
             [
                 cell("A1", "分组") + cell("B1", "设备IP地址") + cell("C1", "名称"),
-                cell("A2", "一楼") + cell("B2", "192.0.2.20") + cell("C2", "门口,东"),
-                cell("B3", "192.0.2.21") + cell("C3", "会议屏"),
+                cell("A2", "一楼") + cell("B2", "10.0.2.20") + cell("C2", "门口,东"),
+                cell("B3", "10.0.2.21") + cell("C3", "会议屏"),
             ]
         )
         self.assertEqual(
             device_rows(read_list(self.path), "默认"),
             [
-                dict(ip="192.0.2.20", name="门口,东", group="一楼"),
-                dict(ip="192.0.2.21", name="会议屏", group="默认"),
+                dict(ip="10.0.2.20", name="门口,东", group="一楼"),
+                dict(ip="10.0.2.21", name="会议屏", group="默认"),
             ],
         )
 
@@ -77,6 +77,11 @@ class XlsxTests(unittest.TestCase):
             shared="<si><t>IP</t></si><si><r><t>192.0.</t></r><r><t>2.80</t></r></si>",
         )
         self.assertEqual(read_list(self.path), "192.0.2.80")
+
+    def test_workbook_cannot_add_a_public_address_with_a_private_one(self):
+        self.book([cell("C1", "10.0.0.1"), cell("C2", "8.8.4.4:5555")])
+        with self.assertRaisesRegex(ValueError, "私网"):
+            device_rows(read_list(self.path), "")
 
     def test_invalid_row_blocks_the_entire_list(self):
         for bad in (

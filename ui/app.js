@@ -215,7 +215,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.1</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.2</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -545,7 +545,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.5.1 · MIT<br>面向已授权的 Android 终端，仅连接明确添加的 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.5.2 · MIT<br>面向已授权的 Android 终端，添加设备仅支持私网 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -560,8 +560,8 @@ function clearHidden() {
 function addDialog(text = "") {
   modal(
     "添加设备",
-    `<label class="label">终端地址<textarea id="addresses" placeholder="192.0.2.11&#10;192.0.2.12" rows="6">${e(text)}</textarea></label>
-   <p>每行一个 IPv4 地址，也可用逗号、空格或分号分隔。CSV 首行使用 IP,名称,分组。重复地址保留原备注。</p>
+    `<label class="label">终端地址<textarea id="addresses" placeholder="10.0.2.11&#10;10.0.2.12" rows="6">${e(text)}</textarea></label>
+   <p>仅支持私网 IPv4（10.0.0.0/8、172.16.0.0/12、192.168.0.0/16）。每行一个地址，也可用逗号、空格或分号分隔。CSV 首行使用 IP,名称,分组。重复地址保留原备注。</p>
    ${field("默认分组（可选）", "addGroup", group, "例如 一号楼")}`,
     async () => {
       const xs = await call("add", { text: $("addresses").value, group: $("addGroup").value });
