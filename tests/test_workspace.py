@@ -117,25 +117,79 @@ class Workspace(unittest.TestCase):
         self.assertEqual(report["failed"], [A])
         self.assertIsNone(self.panel.job)
 
-    def test_log_preview_is_bounded_and_bound_to_row(self):
+    def log_fixture(self, text, category="设备日志", action="logs"):
         path = (
             self.root
             / "Exports"
             / "2026-01-01"
-            / "设备日志"
+            / category
             / (A + "_121212_123456789.txt")
         )
         path.parent.mkdir(parents=True)
-        path.write_text("start" + "测" * 300000 + "end", encoding="utf-8-sig")
+        path.write_text(text, encoding="utf-8-sig", newline="\n")
         request = dict(cmd="logPreview", jobId="abc", ip=A)
         row = dict(state="ok", data={"path": str(path)})
-        self.panel.db.history = [dict(id="abc", action="logs", rows={A: row})]
+        self.panel.db.history = [dict(id="abc", action=action, rows={A: row})]
+        return request, path
+
+    def test_log_preview_is_bounded_and_bound_to_row(self):
+        request, path = self.log_fixture("start" + "测" * 300000 + "end")
         value = self.ask(request)
         self.assertTrue(value.endswith("end"))
+        self.assertNotIn("\ufffd", value)
         self.assertLess(len(value), 262200)
         for wrong in [dict(ip=B), dict(jobId="missing"), dict(path=str(path))]:
             with self.assertRaises(ValueError):
                 self.ask(dict(request, **wrong))
-        row["data"]["path"] = str(self.path)
+        self.panel.db.history[0]["rows"][A]["data"]["path"] = str(self.path)
         with self.assertRaises(ValueError):
             self.ask(request)
+
+    def test_preview_finished_device_while_other_devices_are_pending(self):
+        request, _ = self.log_fixture("已采集")
+        self.panel.job = self.panel.db.history.pop()
+        self.panel.job["rows"][B] = dict(state="running", data={})
+        self.assertEqual(self.ask(request), "已采集")
+        with self.assertRaises(ValueError):
+            self.ask(dict(request, ip=B))
+
+    def test_preview_application_log_requires_matching_job_and_directory(self):
+        request, path = self.log_fixture("应用事件", "应用日志", "appLogs")
+        self.panel.job = dict(id="current", action="logs", rows={})
+        self.assertEqual(self.ask(request), "应用事件")
+        for wrong in [dict(ip=B), dict(jobId="current"), dict(path=str(path))]:
+            with self.assertRaises(ValueError):
+                self.ask(dict(request, query="事件", **wrong))
+        for action in ("logs", "screenshot"):
+            self.panel.db.history[0]["action"] = action
+            with self.assertRaises(ValueError):
+                self.ask(dict(request, query="事件"))
+
+    def test_log_search_includes_older_lines_and_matches_literal_text(self):
+        request, _ = self.log_fixture(
+            "FATAL [abc].* 异常\n" + "普通记录\n" * 30000 + "fatal a\nFatal [ABC].* 结束"
+        )
+        self.assertNotIn("异常", self.ask(request))
+        result = self.ask(dict(request, query="fatal [Abc].*"))
+        self.assertEqual(result.splitlines(), ["FATAL [abc].* 异常", "Fatal [ABC].* 结束"])
+        self.assertIn("没有匹配", self.ask(dict(request, query="缺少的内容")))
+        for bad in (None, [], "a" * 129):
+            with self.assertRaises(ValueError):
+                self.ask(dict(request, query=bad))
+
+    def test_log_search_preserves_bounded_utf8_tail_and_reports_truncation(self):
+        request, _ = self.log_fixture("记录头\n" + "记录🎈\n" * 40000 + "记录尾\n无关内容")
+        value = self.ask(dict(request, query="记录"))
+        self.assertIn("256 KiB", value)
+        self.assertNotIn("\ufffd", value)
+        self.assertNotIn("记录头", value)
+        self.assertTrue(value.rstrip().endswith("记录尾"))
+        self.assertLess(len(value.encode("utf8")), 262300)
+
+    def test_log_preview_rejects_oversize_files(self):
+        request, path = self.log_fixture("设备")
+        with path.open("r+b") as stream:
+            stream.truncate(64 * 1024 * 1024 + 4)
+        for query in ("", "设备"):
+            with self.assertRaisesRegex(ValueError, "64 MiB"):
+                self.ask(dict(request, query=query))

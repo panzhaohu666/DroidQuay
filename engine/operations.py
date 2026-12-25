@@ -10,6 +10,7 @@ import time
 import zlib
 from collections import deque
 
+from . import app_logs
 from .app_actions import run_app_action
 from .install_core import (
     Installation,
@@ -108,7 +109,7 @@ def _ops_targets(ips):
 class DeviceOps(Installation):
     """One action per device. Call reboot only after confirmation in the GUI."""
 
-    limits = {"ping": 20, "health": 5, "screenshot": 5, "logs": 3, "reboot": 3}
+    limits = {"ping": 20, "health": 5, "screenshot": 5, "logs": 3, "appLogs": 3, "reboot": 3}
     _max_output = 64 * 1024 * 1024
 
     def __init__(self, adb, output_dir, emit, cancel):
@@ -116,10 +117,14 @@ class DeviceOps(Installation):
         self.output_dir = os.path.abspath(output_dir)
         self.recovery_timeout = 180
         self.restart_package = None
+        self.log_package = None
+        self.log_mode = None
 
     def run(self, action, ips, parallel):
         if action not in self.limits:
             raise ValueError("未知设备任务")
+        if action == "appLogs":
+            app_logs.validate(self.log_package, self.log_mode)
         todo = deque(_ops_targets(ips))
         self.details = {ip: {} for ip in todo}
         count = max(1, min(int(parallel), len(todo), self.limits[action]))
@@ -170,6 +175,8 @@ class DeviceOps(Installation):
             return self._reboot(ip)
         if action == "health":
             return self._health(ip)
+        if action == "appLogs":
+            return app_logs.capture(self, ip, self.log_package, self.log_mode)
         return self._capture(ip, action)
 
     def _read_output(self, args, timeout):

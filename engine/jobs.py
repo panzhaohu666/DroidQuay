@@ -141,11 +141,14 @@ def run(action, ips, options, emit, cancel):
 
     if action in DeviceOps.limits:
         output = options.get("output", "")
-        if action in ("health", "screenshot", "logs") and (
+        if action in ("health", "screenshot", "logs", "appLogs") and (
             not isinstance(output, str) or not Path(output).is_absolute()
         ):
             raise ValueError("请设置输出目录绝对路径。")
         tool = DeviceOps(adb, output, notify, cancel)
+        if action == "appLogs":
+            tool.log_package = options.get("package")
+            tool.log_mode = options.get("logMode")
         return tool.run(action, targets, parallel)
 
     packages, identities = _checked_packages(options.get("packages"))

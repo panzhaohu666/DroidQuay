@@ -13,6 +13,18 @@ const rows = {
 const job = { id: "current", action: "appPlan", operation: "uninstall", target, rows, end: 200 };
 const plan = (changes = {}) => model.appPreview({ ...job, ...changes }, request, ips, target);
 
+test("application log requests stay bound to the reviewed selection, package and mode", () => {
+  const submitted = (devices, pkg, mode) => model.appLogParams(ips, target, devices, pkg, mode);
+  assert.deepEqual(submitted([...ips].reverse(), target, "crash"), { package: target, logMode: "crash" });
+  assert.deepEqual(submitted(ips, target, "all"), { package: target, logMode: "all" });
+  assert.throws(() => submitted(ips.slice(1), target, "all"));
+  assert.throws(() => submitted(ips, "org.other", "all"));
+  assert.throws(() => submitted(ips, target, "device"));
+  for (const pkg of ["", "bad", "org.example --help", "org.app;id"])
+    assert.throws(() => model.appLogParams(ips, pkg, ips, pkg, "all"));
+  assert.throws(() => model.appLogParams([], target, [], target, "all"));
+});
+
 test("preview preserves user and exact version for each eligible device and explains exclusions", () => {
   const preview = plan();
   assert.deepEqual(preview.eligible, [

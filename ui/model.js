@@ -113,6 +113,14 @@ const Model = {
     }
     return summary;
   },
+  appLogParams(ips, target, currentIps, currentPackage, mode) {
+    if (!ips.length || this.signature(ips, []) !== this.signature(currentIps, []) || target !== currentPackage)
+      throw Error("设备或应用已变更，请重新选择。");
+    if (!/^[A-Za-z][A-Za-z0-9_]*(?:\.[A-Za-z][A-Za-z0-9_]*)+$/.test(target))
+      throw Error("请先在清单选用应用，或填写完整的第三方应用包名。");
+    if (!["all", "crash"].includes(mode)) throw Error("请选择应用日志范围。");
+    return { package: target, logMode: mode };
+  },
   appPreview(job, request, ips, target) {
     if (
       job.action !== "appPlan" ||

@@ -215,7 +215,7 @@ function chromeUI() {
     item("tasks");
   $("sidefoot").innerHTML =
     item("settings") +
-    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.2</small></div>`;
+    `<div class="connection"><span>${state.demo ? "演示模式" : "本地工作区"}</span><small>v1.5.3</small></div>`;
   const primary =
     page === "home"
       ? monitorButton() + btn("import", "导入名单", "upload") + btn("add", "添加设备", "plus", "primary")
@@ -379,6 +379,57 @@ function currentJob() {
   const list = state.job ? [state.job, ...state.history] : state.history;
   return list.find((j) => j.id === tab) || list[0];
 }
+function logButton(job, row, ip, direct = false) {
+  if (!["logs", "appLogs"].includes(job.action) || row.state !== "ok" || !row.data.path) return "";
+  const label = job.action === "appLogs" ? "预览应用日志" : "预览设备日志";
+  return btn(direct ? "openLog" : "logPreview", label, "doc", direct ? "link" : "", false, ip);
+}
+async function previewLog(ref) {
+  const job = state.job?.id === ref.jobId ? state.job : state.history.find((j) => j.id === ref.jobId);
+  if (!job) throw Error("任务记录已失效，请重新选择。");
+  const app = job.action === "appLogs";
+  modal(
+    (app ? "应用日志 · " : "设备日志 · ") + ref.ip,
+    `${app ? `<b class="wrap">${e(job.target)}</b>` : ""}
+    <div class="row">
+      <input class="grow" type="search" maxlength="128" id="findLog" aria-label="查找日志" placeholder="输入关键词，按回车搜索已保存的完整日志">
+      <button type="button" id="searchLog">${icon("search")}搜索全文</button>
+    </div>
+    <pre id="logText" class="timeline">正在读取…</pre>
+    <small>默认预览末尾 256 KiB。清空关键词可恢复预览。${app ? " 时间为 UTC。" : ""}</small>`,
+  );
+  const input = $("findLog"), output = $("logText"), search = $("searchLog");
+  let request = 0;
+  async function read() {
+    const token = ++request;
+    const query = input.value.trim();
+    const current = () => token === request && $("dialog").open && $("logText") === output;
+    search.disabled = true;
+    output.textContent = query ? "正在搜索…" : "正在读取…";
+    try {
+      const text = await call("logPreview", { ...ref, query });
+      if (current()) {
+        output.textContent = text;
+        output.scrollTop = 0;
+      }
+    } catch (error) {
+      if (current()) output.textContent = error.message;
+    } finally {
+      if (current()) search.disabled = false;
+    }
+  }
+  search.addEventListener("click", read);
+  input.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.isComposing) {
+      event.preventDefault();
+      read();
+    }
+  });
+  input.addEventListener("input", () => {
+    if (!input.value) read();
+  });
+  return read();
+}
 function preflightLine(data) {
   const info = Model.stageInfo(data);
   return (
@@ -407,7 +458,7 @@ function refreshDetail() {
     ${preflightLine(d)}
     <div class="spread"><b>过程记录</b><small>最近 40 条</small></div>
     <div class="timeline">${stages}</div>
-    ${job.action === "logs" && row.state === "ok" && d.path ? btn("logPreview", "预览设备日志", "doc") : ""}`;
+    ${logButton(job, row, detailRef.ip)}`;
   const timeline = target.querySelector(".timeline");
   timeline.scrollTop = follow ? timeline.scrollHeight : position;
 }
@@ -439,6 +490,7 @@ async function openReport(path) {
   );
 }
 function taskVersion(job, data) {
+  if (job.action === "appLogs") return data.logCount ? e(data.logCount) + " 条" : "—";
   if (data.panel) {
     const fields = { power: "屏幕", brightness: "亮度", volume: "音量", timeout: "休眠" };
     const readings = Object.entries(fields)
@@ -464,6 +516,7 @@ function tasks() {
   const skip = rows.filter(([, r]) => r.state === "skip").length;
   const planning = job.action === "appPlan";
   const appTask = planning || Object.hasOwn(appActions, job.action);
+  const appLogs = job.action === "appLogs";
   const panelTask = Object.hasOwn(panelActions, job.action);
   const summary = job.action === "panelStatus" && Model.panelSummary(job.rows);
   const issues = new Set(summary ? summary.issues : []);
@@ -485,7 +538,7 @@ function tasks() {
        <span class="pill bad">失败或停止 ${summary.failed}</span>`
     : `<span class="pill good">${planning ? "预检通过" : job.action === "check" ? "待安装" : "成功"} ${ok}</span>${appTask || panelTask ? "" : `<span class="pill neutral">已达标 ${skip}</span>`}<span class="pill bad">${planning ? "已排除" : "失败或停止"} ${failed.length}</span>`;
   const reading =
-    appTask || job.action === "timedReboot"
+    appLogs ? "日志条数" : appTask || job.action === "timedReboot"
       ? "用户 / 版本码"
       : panelTask
         ? "班牌状态"
@@ -509,7 +562,7 @@ function tasks() {
           ([ip, r]) => `<tr>
      <td class="path">${e(ip)}</td><td>${statusPill(ip, r)}</td>
      <td class="wrap">${taskVersion(job, r.data)}</td><td class="nowrap">${r.start && r.data.stage !== "待核实" ? Math.max(0, Math.floor((r.end || Date.now() / 1000) - r.start)) + " 秒" : "—"}</td>
-     <td class="wrap">${e(r.message)}${preflightLine(r.data)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}</td></tr>`,
+     <td class="wrap">${e(r.message)}${preflightLine(r.data)}<br>${btn("rowDetail", "查看记录", "", "link", false, ip)}${logButton(job, r, ip, true)}</td></tr>`,
         )
         .join(""),
     )}
@@ -545,7 +598,7 @@ function settings() {
     <label class="label">窗口主题<select id="theme">${option("light", s.theme, "浅色") + option("dark", s.theme, "深色")}</select></label>
     <label class="row"><input type="checkbox" id="rememberApks" ${s.rememberApks ? "checked" : ""}>记住最近 12 个 APK</label>
     <small>仅在本机保存路径、版本与文件指纹。关闭并保存设置时会清空记录。</small>
-    <div class="note">DroidQuay 1.5.2 · MIT<br>面向已授权的 Android 终端，添加设备仅支持私网 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
+    <div class="note">DroidQuay 1.5.3 · MIT<br>面向已授权的 Android 终端，添加设备仅支持私网 IPv4 地址，使用 ADB 端口 5555。</div></div></div>`;
 }
 
 function resetFilters() {
@@ -737,7 +790,7 @@ function approve(action, ips, params = {}, detail = "") {
     reboot: "每台设备会暂时离线，请确认设备没有正在处理的工作。",
     install: "将检查当前版本，仅向符合条件的设备提交安装。已提交的安装无法通过停止任务撤回。",
     screenshot: "将读取设备当前画面并保存到本机，请确认画面可以采集。",
-    logs: "将保存最近的设备日志，可能包含业务信息。",
+    logs: "将保存整机最近 2000 条日志，可能包含业务信息。如需指定应用，请前往「应用管理 → 获取应用日志」。",
     push: "文件将写入以下设备的共享目录，不覆盖同名文件。",
     pull: "将文件保存到本机输出目录。",
   };
@@ -991,28 +1044,8 @@ async function act(action, arg, button) {
     refreshDetail();
     return;
   }
-  if (action === "logPreview") {
-    const ref = detailRef;
-    const data = await call("logPreview", ref);
-    if (!$("rowLog") || !$("dialog").open || ref !== detailRef) return;
-    modal(
-      "设备日志 · " + ref.ip,
-      `<input type="search" id="findLog" aria-label="查找日志" placeholder="按关键词筛选日志行">
-      <pre id="logText" class="timeline"></pre>`,
-    );
-    const output = $("logText");
-    output.textContent = data;
-    $("findLog").addEventListener("input", (ev) => {
-      const term = ev.target.value.trim().toLowerCase();
-      output.textContent = term
-        ? data
-            .split("\n")
-            .filter((line) => line.toLowerCase().includes(term))
-            .join("\n") || "没有匹配的日志。"
-        : data;
-    });
-    return;
-  }
+  if (action === "logPreview") return previewLog(detailRef);
+  if (action === "openLog") return previewLog({ jobId: currentJob().id, ip: arg });
   if (["install", "pending", "check"].includes(action))
     return deploy(action === "pending" ? "install" : action, action === "pending" ? pending() : ids());
   if (action === "tab") {
@@ -1091,6 +1124,7 @@ async function act(action, arg, button) {
     $("pkg").value = arg;
     return;
   }
+  if (action === "appLogs") return appLogDialog();
   if (Object.hasOwn(appActions, action)) return planAppAction(action);
   if (["up", "enter", "files"].includes(action)) {
     if (action === "up") dir = dir.slice(0, -1).replace(/[^/]+$/, "");

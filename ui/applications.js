@@ -23,6 +23,30 @@ function clearInventory() {
   appSearch = "";
   appPage = 0;
 }
+function appLogDialog() {
+  if (page !== "apps" || appView !== "list" || state.demo || committing || state.job) return;
+  const ips = ids();
+  const target = $("pkg").value.trim();
+  Model.appLogParams(ips, target, ips, target, "all");
+  selectedApp = target;
+  modal(
+    "获取应用日志 · " + ips.length + " 台",
+    `<div class="note wrap">${e(target)}</div>
+    <label class="label">日志范围<select id="logMode">
+      <option value="all" selected>运行及崩溃</option><option value="crash">仅崩溃</option>
+    </select></label>
+    ${pickTargets(ips)}
+    <p>读取当前用户下该应用仍保留的 Android 日志，按设备保存到本机。不会启动应用或清空日志。</p>
+    <small>日志可能包含业务信息。无法单独识别应用时不采集，请在问题出现后尽快获取。</small>`,
+    () => {
+      if (page !== "apps" || appView !== "list" || ips.some((ip) => !device(ip)))
+        throw Error("名单已变更，请重新选择。");
+      const params = Model.appLogParams(ips, target, ids(), $("pkg").value.trim(), $("logMode").value);
+      return start("appLogs", ips, { ...params, confirmed: true });
+    },
+    "确认获取",
+  );
+}
 async function planAppAction(operation) {
   if (page !== "apps" || appView !== "list" || state.demo || committing || state.job) return;
   if (!selected.size) throw Error("请先选择设备。");
@@ -184,7 +208,7 @@ function applicationsPage() {
   <section class="box row app-controls">
     <input class="grow" id="pkg" aria-label="操作的第三方应用包名" placeholder="从清单选用或填写应用包名" value="${e(selectedApp)}" ${planning ? "readonly" : ""}>
     ${planning ? `<span class="watch-note" role="status">${e(state.job.title)}中…</span>` : ""}
-    <div class="actions">${btn("launch", appActions.launch, "play", "", off)}${btn("stopApp", appActions.stopApp, "end", "", off)}${btn("clearCache", "清缓存", "", "", off)}${btn("uninstall", appActions.uninstall, "trash", "danger", off)}</div>
+    <div class="actions">${btn("appLogs", "获取应用日志", "doc", "", off)}${btn("launch", appActions.launch, "play", "", off)}${btn("stopApp", appActions.stopApp, "end", "", off)}${btn("clearCache", "清缓存", "", "", off)}${btn("uninstall", appActions.uninstall, "trash", "danger", off)}</div>
   </section>`
   );
 }

@@ -10,7 +10,7 @@ import time
 import uuid
 from pathlib import Path
 
-from . import archives, extras, jobs, panels
+from . import app_logs, archives, extras, jobs, panels
 from .app_actions import WRITES, validate_package, validate_plan
 from .batch_log import _report_row
 from .media import Sessions
@@ -23,6 +23,7 @@ NAMES = {
     "ping": "网络检测",
     "health": "设备体检",
     "logs": "获取日志",
+    "appLogs": "获取应用日志",
     "screenshot": "截图",
     "check": "查询版本",
     "install": "安装应用",
@@ -54,6 +55,7 @@ CONFIRM = {
     "push",
     "pull",
     "logs",
+    "appLogs",
     "screenshot",
 }
 FINAL = {"ok", "skip", "fail", "cancel"}
@@ -177,24 +179,57 @@ class Console:
 
     def _log_preview(self, req):
         # Resolve an actual completed capture. The UI never supplies a file path.
-        job = next((j for j in self.db.history if j["id"] == req["jobId"]), None)
+        job = self.job
+        if not job or job["id"] != req["jobId"]:
+            job = next((j for j in self.db.history if j["id"] == req["jobId"]), None)
         ip = req["ip"]
-        row = job and job["action"] == "logs" and job["rows"].get(ip)
+        folder = job and {"logs": "设备日志", "appLogs": "应用日志"}.get(job["action"])
+        row = folder and job["rows"].get(ip)
         if "path" in req or not row or row["state"] != "ok":
             raise ValueError("未找到这台设备的已完成日志。")
         path = Path(row["data"].get("path", ""))
         if (
-            path.parent.name != "设备日志"
+            path.parent.name != folder
             or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", path.parent.parent.name)
             or not re.fullmatch(re.escape(ip) + r"_\d{6}_\d{9}(?:_\d+)?\.txt", path.name)
         ):
-            raise ValueError("设备日志路径不正确。")
-        path = archives._local(path)
-        with path.open("rb") as stream:
-            offset = max(0, stream.seek(0, os.SEEK_END) - 262144)
-            stream.seek(offset)
-            text = stream.read(262144).decode("utf-8-sig", "replace")
-        return ("仅显示末尾 256 KiB，请在输出目录查看全文。\n" if offset else "") + text
+            raise ValueError("日志路径不正确。")
+        query = req.get("query", "")
+        if not isinstance(query, str) or len(query) > 128:
+            raise ValueError("请输入不超过 128 个字符的关键词。")
+        with archives._local(path).open("rb") as stream:
+            return self._read_log(stream, query.strip().casefold())
+
+    @staticmethod
+    def _read_log(stream, query):
+        limit = 256 * 1024
+        size = stream.seek(0, os.SEEK_END)
+        if size > 64 * 1024 * 1024 + 3:  # Allow the UTF-8 BOM added during export.
+            raise ValueError("日志超过 64 MiB，请在输出目录查看。")
+        if not query:
+            stream.seek(max(0, size - limit))
+            tail = stream.read(limit)
+            truncated = size > limit
+        else:
+            stream.seek(0)
+            tail = bytearray()
+            truncated = False
+            # Search the complete captured file, keeping only recent matching lines.
+            while size and (line := stream.readline(size)):
+                size -= len(line)
+                if query in line.decode("utf-8", "replace").casefold():
+                    tail.extend(line[-limit:])
+                    truncated |= len(line) > limit or len(tail) > limit
+                    if len(tail) > 2 * limit:
+                        del tail[:-limit]
+            if not tail:
+                return "没有匹配的日志。"
+        notice = ""
+        if truncated:
+            # A byte offset may land inside the first UTF-8 code point.
+            tail = re.sub(rb"^[\x80-\xbf]{1,3}", b"", tail[-limit:])
+            notice = ("匹配内容较多，" if query else "") + "仅显示末尾 256 KiB，请在输出目录查看全文。\n"
+        return notice + tail.decode("utf-8-sig", "replace")
 
     def _inspect(self, req):
         self.packages = []
@@ -364,6 +399,10 @@ class Console:
             p["name"] + " " + (p["label"] or str(p["code"]))
             for p in options.get("packages", [])
         )
+        if action == "appLogs":
+            app_logs.validate(req.get("package"), req.get("logMode"))
+            options.update(package=req["package"], logMode=req["logMode"])
+            target = req["package"] + " · " + app_logs.MODES[req["logMode"]]
         if action == "appPlan" or action in WRITES:
             target = options["package"] = validate_package(req.get("package"))
             if action == "appPlan":
